@@ -1,7 +1,7 @@
 # Newsparser를 다른 VM으로 마이그레이션
 
 전체 시스템을 새 호스트로 옮기기 = **상태**(`backup.sh` 아카이브) 전송 + **코드**는 git으로
-직접 가져오기 + **호스트 프로비저닝**(`deploy/install.sh`). 백업은 설계상 상태만 담는다.
+직접 가져오기 + **호스트 프로비저닝**(`./deploy.sh`). 백업은 설계상 상태만 담는다.
 
 구조 (plan-host-migration.md 참고): poller/dispatcher는 **호스트 systemd 유닛**으로 돌고
 (`newsbot-poller.service`, `newsbot-dispatcher.service`), 컨테이너는 **neo4j 하나뿐**이다.
@@ -21,12 +21,9 @@ scp backups/newsparser-backup-*.tar.gz* new-vm:/tmp/
 
 # --- 새 VM (사전 준비: docker + uv + claude CLI 설치, claude 로그인) ---
 git clone <repo-url> newsbot && cd newsbot     # 코드는 백업에 없음
-uv sync                                        # 호스트 .venv — 필수
 mkdir -p backups && mv /tmp/newsparser-backup-*.tar.gz* backups/
 ./restore.sh backups/newsparser-backup-XXXXXXXX-XXXXXX.tar.gz
-docker compose up -d                           # neo4j만 (127.0.0.1 바인딩)
-sudo ./deploy/install.sh                       # systemd 유닛 + newsbot-ops + sudoers
-sudo systemctl start newsbot-poller newsbot-dispatcher
+./deploy.sh                                    # 유닛·newsbot-ops·sudoers 설치(diff 확인 후), uv sync, neo4j, 기동
 ```
 
 ---
@@ -47,12 +44,12 @@ sudo systemctl start newsbot-poller newsbot-dispatcher
 ## 호스트 사전 요구사항 (새로 생긴 것)
 
 1. **claude CLI**: `curl -fsSL https://claude.ai/install.sh | bash` 후 로그인
-   (`~/.claude` 자격증명). `deploy/install.sh`가 경로를 찾아 유닛의 `CLAUDE_BIN`에 박는다.
-2. **uv** + `uv sync` — dispatcher/poller가 호스트 `.venv/bin/python`으로 돈다.
+   (`~/.claude` 자격증명). `./deploy.sh`가 경로를 찾아 유닛의 `CLAUDE_BIN`에 박는다.
+2. **uv** — dispatcher/poller가 호스트 `.venv/bin/python`으로 돈다 (`./deploy.sh`가 `uv sync`를 돌린다).
 3. **docker** — neo4j 전용. 서비스 유저를 docker 그룹에 넣을 필요는 없다
    (neo4j 제어는 root 소유 `newsbot-ops`가 담당).
 4. `.env`의 `NEO4J_URI`: compose 시절 값 `bolt://neo4j:7687`이 남아 있으면
-   `bolt://localhost:7687`로 바꾼다 (install.sh가 경고해준다).
+   `bolt://localhost:7687`로 바꾼다 (`./deploy.sh`가 멈추고 알려준다).
 
 ---
 

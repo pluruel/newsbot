@@ -105,8 +105,7 @@ All accumulated state lives outside git, so back it up regularly.
 to overwrite), and loads the Neo4j graph when docker is available. Then:
 
 ```bash
-uv sync && docker compose up -d && sudo ./deploy/install.sh \
-  && sudo systemctl start newsbot-poller newsbot-dispatcher
+./deploy.sh
 ```
 
 Run `./backup.sh -h` / `./restore.sh -h` for all flags. Moving the whole system to a new
@@ -191,51 +190,42 @@ Telegram message
 
 ## Deployment
 
-Two host systemd units — `newsbot-poller` (continuous collection) and
-`newsbot-dispatcher` (Telegram bot + every scheduled job + claude subprocesses) —
+Three host systemd units — `newsbot-poller` (continuous collection),
+`newsbot-dispatcher` (Telegram bot + every scheduled job + claude subprocesses) and
+`newsbot-api` (HTTP API for the desktop client, `docs/desktop-client-spec.md`) —
 plus one container: `neo4j`. See `plan-host-migration.md` for the rationale.
 A timer, `newsbot-claude-update.timer`, runs `claude update` once a day as the
 service user (see Host prerequisites).
 
+One command for a first install, every code update, and after a restore:
+
 ```bash
-cp .env.example .env        # then fill in every value (table below)
-uv sync                     # build ./.venv ON THIS HOST — units run it directly
-docker compose up -d        # neo4j only (ports bind to 127.0.0.1)
-.venv/bin/python -m newsparser.scripts.migrate_conversations   # one-time: fold legacy sessions/*.jsonl + interest-events.jsonl into conversations.db (idempotent, no-op once done)
-sudo ./deploy/install.sh    # systemd units + /usr/local/sbin/newsbot-ops + sudoers
-sudo systemctl start newsbot-poller newsbot-dispatcher
+cp .env.example .env        # first time only, then fill in every value (table below)
+git pull && ./deploy.sh
 ```
 
-The migration step is idempotent and self-skipping (it renames its sources to
-`*.migrated`), so it is safe to leave in a redeploy script; on a host with no legacy
-JSONL it is a no-op. Neo4j is a derived projection — after the store is migrated and
-Neo4j is up, `reproject_all()` rebuilds the conversation subgraph from SQLite.
+Run it as the service user, not with `sudo`; it calls `sudo` itself. It is idempotent and does, in order:
 
-`install.sh` validates `.env` before installing anything and exits with an error if
-`ALLOWED_CHAT_ID` is missing or a compose-era `NEO4J_URI=bolt://neo4j:7687` is still
-present — fix `.env` and re-run. The dispatcher unit waits for the neo4j bolt port
-(`ExecStartPre`, up to 120s) before starting, so `systemctl start` right after
-`docker compose up -d` is safe even on a cold boot.
+1. Checks the host (systemd, `uv`, `docker`, `claude`) and `.env`: it stops if
+   `NEWSBOT_API_KEY` or `ALLOWED_CHAT_ID` is missing, if `ANTHROPIC_API_KEY` is set, or if a
+   compose-era `NEO4J_URI=bolt://neo4j:7687` is still there.
+2. Renders `deploy/` (unit templates, `newsbot-ops`, the sudoers entry) and compares the result
+   with the installed copies under `/etc` and `/usr/local/sbin`. If anything differs, it prints
+   the diff and asks before installing. Without a terminal it stops instead. Nothing else runs
+   until you approve, and declining changes nothing.
+3. `uv sync` (the units run `./.venv` directly, so it must be built on this host).
+4. `docker compose up -d` (neo4j only, ports bound to 127.0.0.1).
+5. The legacy conversation migration (a no-op once done).
+6. Restarts `newsbot-poller`, `newsbot-dispatcher` and `newsbot-api` and prints their state.
 
-Code deploys are `git pull && ./apply.sh`: it checks `.env` first (renames a
-legacy `NEWSBOT_HAIKU_API_KEY` to `NEWSBOT_API_KEY`, refuses to continue if
-`NEWSBOT_API_KEY` is empty or `ANTHROPIC_API_KEY` is set), then runs `uv sync` and
-restarts both units. From inside a claude run, use `sudo -n newsbot-ops restart
-dispatcher` instead (detached restart with an import guard).
-`.venv` must be built on the deploy host: a copied one has a dangling interpreter
-symlink and the units won't start.
+The dispatcher unit waits for the neo4j bolt port (`ExecStartPre`, up to 120s), so a cold boot
+is safe. From inside a claude run, use `sudo -n newsbot-ops restart dispatcher` instead (detached
+restart with an import guard); `deploy.sh` cannot run there because it needs a sudo password.
 
-Only re-run `sudo ./deploy/install.sh` when `deploy/` itself changed (the unit
-templates, `newsbot-ops`, or `install.sh`) — those are rendered into root-owned
-locations outside the repo, so a plain `git pull` doesn't update them. Ordinary
-`newsparser/` code changes need nothing beyond the restart above. Run
-`git diff <previously-installed-commit>..HEAD -- deploy/` if unsure whether this
-deploy needs it.
-
-Privileged ops (service restart/status/logs) go through `/usr/local/sbin/newsbot-ops`,
-a root-owned copy of `deploy/newsbot-ops` installed outside the repo — editing the
-repo copy does nothing until a human re-runs `sudo ./deploy/install.sh`. That manual
-re-install is the intended security gate.
+Privileged ops (service restart/status/logs) go through `/usr/local/sbin/newsbot-ops`, a
+root-owned copy of `deploy/newsbot-ops` installed outside the repo. Editing the repo copy does
+nothing until a human runs `./deploy.sh` and approves the diff. That review is the intended
+security gate: read it whenever claude may have edited `deploy/`.
 
 ### Required `.env` values
 
@@ -250,11 +240,13 @@ re-install is the intended security gate.
 | `NEO4J_PASSWORD` | set **before** the first `up`; neo4j bakes it into `neo4j_data`, so changing it later means resetting that volume |
 
 Optional overrides (safe defaults, leave unset for a standard deploy): `CLAUDE_BIN`
-(the units set it via `deploy/install.sh`), `NEO4J_URI` (`bolt://localhost:7687`;
-a compose-era `bolt://neo4j:7687` leftover makes `install.sh` fail — `EnvironmentFile`
+(the units set it via `deploy.sh`), `NEO4J_URI` (`bolt://localhost:7687`;
+a compose-era `bolt://neo4j:7687` leftover makes `deploy.sh` fail — `EnvironmentFile`
 beats the unit's fallback), `NEO4J_USER` (`neo4j`), `DB_PATH`, `MARKET_DB_PATH`,
 `WORKSPACE_DIR`, `POLL_INTERVAL_SECONDS` (`300`), `FEED_INTERVAL_SECONDS` (`900`; RSS fetch only, rounded up to a tick boundary — see the schedule table), `MARKET_PULSE` (`1`; set to `0`
-to turn off intraday volatility alerts). `IS_SANDBOX` is no longer needed —
+to turn off intraday volatility alerts), `NEWSBOT_API_HOST` (`127.0.0.1`),
+`NEWSBOT_API_PORT` (`8765`), `NEWSBOT_API_ORIGINS` (comma-separated browser origins
+allowed to call the API; defaults to the Tauri webview origins plus `http://localhost:5173`). `IS_SANDBOX` is no longer needed —
 claude runs as the service user, not root.
 
 ### One-time manual steps
@@ -262,7 +254,7 @@ claude runs as the service user, not root.
 1. Create the bot via @BotFather → `TELEGRAM_BOT_TOKEN`; message it once to learn your numeric chat id.
 2. Choose `NEO4J_PASSWORD` before the first boot.
 3. Run `claude setup-token` (Authentication section) → `CLAUDE_CODE_OAUTH_TOKEN`.
-4. `sudo ./deploy/install.sh` (installs units, `newsbot-ops`, sudoers entry).
+4. `./deploy.sh` (installs units, `newsbot-ops`, sudoers entry, then starts everything).
 
 ### Host prerequisites
 
@@ -270,7 +262,7 @@ claude runs as the service user, not root.
   The service user does **not** need to be in the docker group: neo4j control goes
   through the root-owned `newsbot-ops` (sudoers-whitelisted, NOPASSWD).
 - claude CLI installed for the service user (`curl -fsSL https://claude.ai/install.sh | bash`).
-  `install.sh` enables `newsbot-claude-update.timer`, which runs `claude update` daily;
+  `deploy.sh` enables `newsbot-claude-update.timer`, which runs `claude update` daily;
   each `claude -p` call is a fresh process, so a new version is used from the next
   chat answer with no restart. Check it with `systemctl list-timers newsbot-claude-update.timer`
   and `journalctl -u newsbot-claude-update`. To stay about a week behind the newest

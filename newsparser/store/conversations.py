@@ -159,6 +159,12 @@ def init_conv_db() -> None:
                 session_id          TEXT NOT NULL,
                 PRIMARY KEY (chat_id, telegram_message_id)
             );
+
+            CREATE TABLE IF NOT EXISTS threads (
+                id         TEXT PRIMARY KEY,
+                title      TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             """
         )
         conn.commit()
@@ -234,19 +240,21 @@ def import_message(
 def get_recent_messages(
     chat_id: str,
     n: int = 10,
-    kinds: tuple[str, ...] = _DEFAULT_KINDS,
+    kinds: tuple[str, ...] | None = _DEFAULT_KINDS,
 ) -> list[dict]:
     """Return the most recent ``n`` turns for a chat, oldest-first.
 
     Defaults to ``kind='chat'`` so admin/report turns are excluded from the
     conversational context (they are still stored for audit)."""
-    placeholders = ",".join("?" for _ in kinds)
+    kind_filter = ""
+    if kinds is not None:
+        kind_filter = f"AND kind IN ({','.join('?' for _ in kinds)})"
     with _connection() as conn:
         rows = conn.execute(
             f"""SELECT * FROM messages
-                WHERE chat_id = ? AND kind IN ({placeholders})
+                WHERE chat_id = ? {kind_filter}
                 ORDER BY ts DESC, rowid DESC LIMIT ?""",
-            (chat_id, *kinds, n),
+            (chat_id, *(kinds or ()), n),
         ).fetchall()
     return [_row_to_dict(r) for r in reversed(rows)]
 
@@ -293,6 +301,16 @@ def attach_session(message_ids: list[str], session_id: str) -> None:
                 SET meta = json_set(COALESCE(meta, '{{}}'), '$.session_id', ?)
                 WHERE id IN ({placeholders})""",
             (session_id, *message_ids),
+        )
+
+
+def set_meta(message_id: str, key: str, value) -> None:
+    with _connection() as conn:
+        conn.execute(
+            """UPDATE messages
+               SET meta = json_set(COALESCE(meta, '{}'), '$.' || ?, json(?))
+               WHERE id = ?""",
+            (key, json.dumps(value, ensure_ascii=False), message_id),
         )
 
 

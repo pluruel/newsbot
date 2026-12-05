@@ -52,6 +52,18 @@ Context for working on this codebase with Claude Code.
 
 ---
 
+## HTTP API (desktop client)
+
+`newsparser/webapi.py` (Starlette + uvicorn), its own unit `newsbot-api`; the contract is `docs/desktop-client-spec.md`.
+
+- **Chat answers run in the API process**, not the dispatcher: `post_message` calls `run_tracker(chat_id="app:{thread_id}", thread_id=...)` in a worker thread. Restarting the API kills in-flight answers but never background jobs. Jobs go through the dispatcher's file queue (`jobs.enqueue_start` / `enqueue_kill`, shared with the MCP tools).
+- **App threads are rows in `conversations.db.threads`**; their turns are ordinary `messages` under chat id `app:{id}`, so search, recall tools and graph projection treat them like Telegram turns. The Telegram chat (`ALLOWED_CHAT_ID`) is exposed as one read-only thread, id `telegram`. The dispatcher drops `app:` chat ids from job requests — they are not Telegram chats, and sending a completion notice there would fail the job.
+- **Streaming**: `run_claude_turn(on_event=...)` adds `--include-partial-messages` and hands every stream-json event to the callback (on the reader thread). The API maps top-level `text_delta`s to `delta` and `tool_use` blocks to `tool`, and only reads the stored answer back for `final`. Responses carry `X-Accel-Buffering: no`, so Nginx does not buffer them, and a `: ping` comment every 15s keeps idle proxies from closing the stream during long tool calls.
+- **Cancel** tags the run with a per-answer id in `runner.CURRENT_JOB` and uses `runner.kill_job` — the same path the dispatcher uses for jobs. A cancel that lands before the subprocess exists is applied on its first event.
+- **No auth by design (Tailscale only), but there is an Origin guard.** The answers run `claude` with `bypassPermissions`, so a cross-site `fetch` from any page open in the user's browser would otherwise be shell access. Non-GET requests with an `Origin` outside `NEWSBOT_API_ORIGINS` get 403; requests without `Origin` (curl, the Rust side) pass.
+
+---
+
 ## Development Environment
 
 - Python runtime: `.venv/` created by `uv`. Always use `.venv/bin/python` and `.venv/bin/pytest`.
@@ -65,7 +77,7 @@ Context for working on this codebase with Claude Code.
 Two host systemd units — `newsbot-poller` (`python -m newsparser.collector.run_poller`, a
 continuous 600s loop) and `newsbot-dispatcher` (`python -m newsparser.dispatcher`) — plus one
 container: `neo4j` (the only compose service, ports bound to 127.0.0.1). Provisioning is
-`sudo ./deploy/install.sh`; there is no Dockerfile, no image build, no system cron.
+`./deploy.sh` (also the update command); there is no Dockerfile, no image build, no system cron.
 `newsbot-claude-update.timer` runs `claude update` daily as the service user — the tracker
 depends on CLI behaviour (`--resume`, stream-json events, the missing-session message), so
 a behaviour change after an update shows up there first.
@@ -84,13 +96,13 @@ Gotchas that bite, none obvious from the file tree:
   live after a unit restart — no rebuild step. `mcp.json`'s `.venv/bin/python` is relative, which
   is why `WorkingDirectory` must stay the repo root.
 - **Privileged ops go through `/usr/local/sbin/newsbot-ops`** (root-owned, sudoers NOPASSWD,
-  installed by `deploy/install.sh`): the `service_status` / `restart_service` / `tail_logs` MCP
+  installed by `deploy.sh`): the `service_status` / `restart_service` / `tail_logs` MCP
   tools shell out to `sudo -n newsbot-ops`. The repo copy `deploy/newsbot-ops` is a template —
-  editing it does nothing until a human re-runs install.sh (that's the security gate).
+  editing it does nothing until a human runs `deploy.sh` and approves the diff it shows (that's the security gate).
   `restart dispatcher` is detached (~5s delay + import guard) so a claude run can trigger it and
   still deliver its reply.
 - **systemd gives units a minimal PATH** — the dispatcher unit sets `CLAUDE_BIN` (wired by
-  install.sh) so `runner.py` finds the CLI.
+  deploy.sh) so `runner.py` finds the CLI.
 - **Only the tracker is a tool-bearing headless run.** It is trusted telegram input and runs
   `bypassPermissions`. Denied tool calls are logged by `runner.py` and surface in
   `workspace/jobs.json` under `activity.denials`. The news-tainted jobs (cycle/reflect/weekly), the

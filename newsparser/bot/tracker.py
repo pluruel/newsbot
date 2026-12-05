@@ -2,6 +2,7 @@ import logging
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 from newsparser.claude.haiku import ask_haiku
@@ -216,6 +217,7 @@ def run_tracker(
     telegram_message_id: int | None = None,
     reply_to_telegram_id: int | None = None,
     reply_to_text: str | None = None,
+    on_event: Callable[[dict], None] | None = None,
 ) -> str:
     """Resolve a user query using Claude with MCP tools."""
     history = load_history(chat_id)
@@ -230,13 +232,13 @@ def run_tracker(
         with _SESSION_LOCKS.setdefault(session["id"], threading.Lock()):
             try:
                 return _answer(chat_id, query, category_hint, thread_id, telegram_message_id,
-                               resume=session["id"])
+                               resume=session["id"], on_event=on_event)
             except ClaudeSessionMissing:
                 logger.warning("session %s is gone — starting a new one", session["id"])
     if session is not None:
         seed = _handoff(session)
     return _answer(chat_id, query, category_hint, thread_id, telegram_message_id,
-                   seed=seed, parent=session)
+                   seed=seed, parent=session, on_event=on_event)
 
 
 def _answer(
@@ -249,6 +251,7 @@ def _answer(
     resume: str | None = None,
     seed: str = "",
     parent: dict | None = None,
+    on_event: Callable[[dict], None] | None = None,
 ) -> str:
     since = datetime.now(timezone.utc) - timedelta(hours=SESSION_WINDOW_HOURS)
     loose = _extract_pairs(conv.get_unattached_messages(chat_id, since.isoformat()))
@@ -287,6 +290,7 @@ def _answer(
         allowed_tools=["Bash", "Read", "Edit", "Write", "Grep", "Glob"],
         permission_mode="bypassPermissions",
         resume=resume,
+        on_event=on_event,
     )
 
     _persist_exchange(chat_id, query, turn.text, meta={"session_id": turn.session_id})

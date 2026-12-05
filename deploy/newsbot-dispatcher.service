@@ -1,4 +1,4 @@
-# Template — installed by deploy/install.sh with @USER@/@ROOT@/@CLAUDE_BIN@ substituted.
+# Template — installed by ./deploy.sh with @USER@/@ROOT@/@CLAUDE_BIN@ substituted.
 [Unit]
 Description=newsbot dispatcher (telegram + cron + jobs + claude subprocesses)
 After=network-online.target docker.service

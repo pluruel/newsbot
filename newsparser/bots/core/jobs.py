@@ -7,8 +7,9 @@ import os
 import threading
 import time
 import traceback
+import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -25,6 +26,35 @@ STATE_FILE = "jobs.json"
 KILL_FILE = "jobs.kill"
 REQUEST_DIR = "job-requests"
 _RECENT_MAX = 10
+STARTABLE_BOTS = frozenset({"cycle", "weekly", "reflect", "market_daily"})
+
+
+def read_state(workspace: Path) -> dict:
+    try:
+        return json.loads((workspace / STATE_FILE).read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def enqueue_start(workspace: Path, bot: str, chat_id: str | None = None) -> None:
+    req_dir = workspace / REQUEST_DIR
+    req_dir.mkdir(parents=True, exist_ok=True)
+    req = {"bot": bot, "chat_id": chat_id,
+           "requested_at": datetime.now(timezone.utc).isoformat()}
+    tmp = req_dir / f".{uuid.uuid4().hex}.tmp"
+    tmp.write_text(json.dumps(req, ensure_ascii=False))
+    tmp.rename(req_dir / f"{uuid.uuid4().hex}.json")
+
+
+def enqueue_kill(workspace: Path, job_id: int) -> None:
+    path = workspace / KILL_FILE
+    try:
+        ids = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        ids = []
+    if job_id not in ids:
+        ids.append(job_id)
+    path.write_text(json.dumps(ids))
 
 
 def _iso(ts: float) -> str:
