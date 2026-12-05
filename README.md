@@ -194,6 +194,8 @@ Telegram message
 Two host systemd units — `newsbot-poller` (continuous collection) and
 `newsbot-dispatcher` (Telegram bot + every scheduled job + claude subprocesses) —
 plus one container: `neo4j`. See `plan-host-migration.md` for the rationale.
+A timer, `newsbot-claude-update.timer`, runs `claude update` once a day as the
+service user (see Host prerequisites).
 
 ```bash
 cp .env.example .env        # then fill in every value (table below)
@@ -268,6 +270,16 @@ claude runs as the service user, not root.
   The service user does **not** need to be in the docker group: neo4j control goes
   through the root-owned `newsbot-ops` (sudoers-whitelisted, NOPASSWD).
 - claude CLI installed for the service user (`curl -fsSL https://claude.ai/install.sh | bash`).
+  `install.sh` enables `newsbot-claude-update.timer`, which runs `claude update` daily;
+  each `claude -p` call is a fresh process, so a new version is used from the next
+  chat answer with no restart. Check it with `systemctl list-timers newsbot-claude-update.timer`
+  and `journalctl -u newsbot-claude-update`. To stay about a week behind the newest
+  release, put this in the service user's `~/.claude/settings.json` (`minimumVersion`
+  = the version installed now, so the first update does not downgrade):
+
+  ```json
+  {"autoUpdatesChannel": "stable", "minimumVersion": "{CURRENT_VERSION}"}
+  ```
 - `uv` for building `./.venv`.
 - Outbound HTTPS to: `api.anthropic.com` / `claude.ai`, `api.telegram.org`, the RSS
   + article source domains, and `query*.finance.yahoo.com` (yfinance). Every data

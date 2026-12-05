@@ -66,6 +66,9 @@ Two host systemd units — `newsbot-poller` (`python -m newsparser.collector.run
 continuous 600s loop) and `newsbot-dispatcher` (`python -m newsparser.dispatcher`) — plus one
 container: `neo4j` (the only compose service, ports bound to 127.0.0.1). Provisioning is
 `sudo ./deploy/install.sh`; there is no Dockerfile, no image build, no system cron.
+`newsbot-claude-update.timer` runs `claude update` daily as the service user — the tracker
+depends on CLI behaviour (`--resume`, stream-json events, the missing-session message), so
+a behaviour change after an update shows up there first.
 See README "Deployment" and `plan-host-migration.md`.
 
 Gotchas that bite, none obvious from the file tree:
