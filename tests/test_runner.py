@@ -252,3 +252,99 @@ def test_note_activity_updates_desc_and_turns():
     snap = next(r for r in runner.active_runs() if r["run_id"] == run.run_id)
     assert snap["activity"] == "응답 작성" and snap["turns"] == 1
     runner.unregister_run(run)
+
+
+def test_resume_passes_the_session_id_to_the_cli(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
+    argv = _argv_of(run_claude("query", resume="sess-1"))
+    assert argv[argv.index("--resume") + 1] == "sess-1"
+
+
+def test_no_session_flag_without_resume(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
+    argv = _argv_of(run_claude("query"))
+    for flag in ("--resume", "--continue", "--session-id"):
+        assert flag not in argv
+
+
+def test_resumed_call_keeps_the_standing_flags(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
+    argv = _argv_of(run_claude(
+        "query", resume="sess-1", mcp_config="mcp.json", model="claude-opus-5",
+        append_system_prompt="standing rules", permission_mode="bypassPermissions",
+    ))
+    assert argv[argv.index("--mcp-config") + 1] == "mcp.json"
+    assert argv[argv.index("--model") + 1] == "claude-opus-5"
+    assert argv[argv.index("--append-system-prompt") + 1] == "standing rules"
+    assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
+
+
+_SESSION_BODY = """
+import json
+
+def assistant(usage):
+    print(json.dumps({"type": "assistant", "message": {
+        "content": [{"type": "text", "text": "..."}], "usage": usage}}))
+
+assistant({"input_tokens": 10, "cache_read_input_tokens": 1000,
+           "cache_creation_input_tokens": 500, "output_tokens": 40})
+assistant({"input_tokens": 20, "cache_read_input_tokens": 3000,
+           "cache_creation_input_tokens": 700, "output_tokens": 50})
+print(json.dumps({
+    "type": "result", "subtype": "success", "result": "answer",
+    "session_id": "sess-abc",
+    "usage": {"input_tokens": 30, "cache_read_input_tokens": 4000,
+              "cache_creation_input_tokens": 1200, "output_tokens": 90},
+}))
+"""
+
+
+def test_run_claude_turn_returns_text_and_session_id(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _SESSION_BODY)
+    turn = runner.run_claude_turn("query")
+    assert turn.text == "answer"
+    assert turn.session_id == "sess-abc"
+
+
+def test_context_tokens_come_from_the_last_assistant_message_not_the_run_total(
+        tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _SESSION_BODY)
+    assert runner.run_claude_turn("query").context_tokens == 20 + 3000 + 700
+
+
+def test_run_claude_turn_resumes_like_run_claude(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
+    argv = _argv_of(runner.run_claude_turn("query", resume="sess-1").text)
+    assert argv[argv.index("--resume") + 1] == "sess-1"
+
+
+_MISSING_SESSION_BODY = """
+import json, sys
+message = "No conversation found with session ID: sess-gone"
+print(message, file=sys.stderr)
+print(json.dumps({"type": "result", "subtype": "error_during_execution",
+                  "is_error": True, "session_id": "sess-gone",
+                  "errors": [message]}))
+sys.exit(1)
+"""
+
+
+def test_resuming_a_missing_session_raises_session_missing(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _MISSING_SESSION_BODY)
+    with pytest.raises(runner.ClaudeSessionMissing):
+        run_claude("query", resume="sess-gone")
+
+
+def test_session_missing_is_a_claude_error():
+    assert issubclass(runner.ClaudeSessionMissing, ClaudeError)
+
+
+def test_other_failures_while_resuming_stay_generic(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, """
+import json
+print(json.dumps({"type": "result", "subtype": "error_max_turns",
+                  "is_error": True, "result": "ran out of turns"}))
+""")
+    with pytest.raises(ClaudeError) as raised:
+        run_claude("query", resume="sess-1")
+    assert not isinstance(raised.value, runner.ClaudeSessionMissing)

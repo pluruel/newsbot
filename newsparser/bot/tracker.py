@@ -1,18 +1,30 @@
 import logging
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from newsparser.claude.haiku import ask_haiku
-from newsparser.claude.runner import run_claude
+from newsparser.claude.runner import ClaudeSessionMissing, run_claude_turn
 from newsparser.classifier import classify_query
 from newsparser.gemini import PLAIN_KOREAN_STYLE, summarize_youtube
+from newsparser.paths import workspace_dir
 from newsparser.store import conversations as conv
+from newsparser.store import sessions
 
 logger = logging.getLogger(__name__)
 
 HISTORY_MAX_TURNS = 10
+
+SESSION_WINDOW_HOURS = 12
+SESSION_CANDIDATES = 3
+SESSION_TOKEN_BUDGET = 100_000
+
+_TITLE_CHARS = 80
+_SEED_PAIRS = 2
+_ROUTER_MAX_TOKENS = 8
+_SUMMARY_MAX_TOKENS = 600
+_SESSION_LOCKS: dict[str, threading.Lock] = {}
 
 _KST = ZoneInfo("Asia/Seoul")
 
@@ -40,7 +52,9 @@ _ADMIN_MARKERS = (
 # tool owns: role, evidence policy, workspace-file conventions, output style.
 SYSTEM_PROMPT = (
     "너는 시장 인텔리전스 어시스턴트다. "
-    "답변 전에 항상 read_cycle_reports()를 먼저 호출해 최근 사이클 맥락을 로드하고, "
+    "이 세션에서 사이클 리포트를 아직 읽지 않았거나, 턴마다 알려주는 최신 슬롯이 "
+    "네가 읽은 것보다 새로우면 답변 전에 read_cycle_reports()를 호출해 최근 사이클 맥락을 로드한다. "
+    "이미 최신 슬롯까지 읽었으면 다시 부르지 않는다. "
     "그다음 필요에 따라 graph_query 등 다른 도구를 쓴다. "
     "답이 길면 TL;DR로 시작한다.\n\n"
     "근거 규칙:\n"
@@ -117,63 +131,139 @@ def _extract_pairs(history: list[dict]) -> list[tuple[dict, dict]]:
     return pairs
 
 
-_HAIKU_ASSISTANT_PREVIEW = 240
-_DEPTH_MAX_TOKENS = 8
-
-
-def _needed_history_depth(query: str, history: list[dict], max_depth: int) -> int:
-    """Use haiku to decide how many recent exchanges the new query needs (0..max_depth)."""
-    if max_depth <= 0:
-        return 0
+def _route(query: str, candidates: list[dict]) -> dict | None:
     lines = []
-    for t in history:
-        content = t["content"]
-        if t.get("role") == "assistant" and len(content) > _HAIKU_ASSISTANT_PREVIEW:
-            content = content[:_HAIKU_ASSISTANT_PREVIEW] + "…"
-        lines.append(f"{t['role'].upper()}: {content}")
-    transcript = "\n".join(lines)
+    for number, session in enumerate(candidates, 1):
+        asked = [m["content"] for m in conv.get_session_messages(session["id"])
+                 if m["role"] == "user"]
+        lines.append(
+            f"{number}. first question: {session['title']} / "
+            f"last question: {asked[-1] if asked else session['title']}"
+        )
     prompt = (
-        "Below is a conversation history followed by a new query. "
-        "How many of the most recent question-and-answer exchanges does the new query "
-        "need in order to be answered correctly? Older context that is not needed should not be counted. "
-        f"Reply with only a single integer between 0 and {max_depth}.\n\n"
-        f"Conversation history:\n{transcript}\n\n"
-        f"New query: {query}"
+        "Below are the open conversation sessions, newest first, followed by a new query. "
+        "Which session does the new query continue?\n\n"
+        + "\n".join(lines)
+        + f"\n\nNew query: {query}"
     )
     try:
-        result = ask_haiku(
+        reply = ask_haiku(
             prompt,
-            f"Reply with only a single integer between 0 and {max_depth}. No other text.",
-            _DEPTH_MAX_TOKENS,
+            f"Reply with only a single integer: the number (1-{len(candidates)}) of the session "
+            "the new query continues, or 0 if it starts a new topic. No other text.",
+            _ROUTER_MAX_TOKENS,
             timeout=30,
-            usage_tag="tracker_depth",
+            usage_tag="session_router",
         )
-        token = result.strip().split()[0].strip(".,!?") if result.strip() else "1"
-        n = int(token)
+        number = int(reply.strip().split()[0].strip(".,!?"))
     except Exception:
-        return min(1, max_depth)
-    return max(0, min(n, max_depth))
+        return candidates[0]
+    if number == 0:
+        return None
+    return candidates[number - 1] if 1 <= number <= len(candidates) else candidates[0]
 
 
-def run_tracker(chat_id: str, query: str) -> str:
+def _handoff(parent: dict) -> str:
+    exchanges = [
+        f"사용자: {u['content']}\n어시스턴트: {a['content']}"
+        for u, a in _extract_pairs(conv.get_session_messages(parent["id"]))
+    ]
+    if not exchanges:
+        return ""
+    try:
+        summary = ask_haiku(
+            "\n\n".join(exchanges),
+            "이 대화를 이어받을 어시스턴트를 위한 인수인계 요약을 쓴다. 다룬 주제, 확인된 사실과 "
+            "그 출처, 사용자가 내린 결론과 남은 질문을 한국어 평문으로 간결하게 적는다.",
+            _SUMMARY_MAX_TOKENS,
+            timeout=60,
+            usage_tag="session_summary",
+        )
+    except Exception:
+        summary = ""
+    return (
+        "\n\n이 대화는 이전 세션에서 이어진다."
+        + (f"\n\n이전 세션 요약:\n{summary}" if summary else "")
+        + "\n\n이전 세션의 마지막 대화:\n" + "\n\n".join(exchanges[-_SEED_PAIRS:])
+    )
+
+
+def _pick_session(
+    chat_id: str,
+    query: str,
+    thread_id: str | None,
+    reply_to_telegram_id: int | None,
+    reply_to_text: str | None,
+) -> tuple[dict | None, str]:
+    if thread_id is not None:
+        return sessions.for_thread(thread_id), ""
+    if reply_to_telegram_id is not None:
+        replied = sessions.for_telegram(chat_id, reply_to_telegram_id)
+        if replied is not None:
+            return replied, ""
+        if reply_to_text:
+            return None, f"\n\n사용자가 답장한 메시지:\n{reply_to_text}"
+    candidates = sessions.candidates(
+        chat_id, window_hours=SESSION_WINDOW_HOURS, limit=SESSION_CANDIDATES)
+    return (_route(query, candidates) if candidates else None), ""
+
+
+def run_tracker(
+    chat_id: str,
+    query: str,
+    *,
+    thread_id: str | None = None,
+    telegram_message_id: int | None = None,
+    reply_to_telegram_id: int | None = None,
+    reply_to_text: str | None = None,
+) -> str:
     """Resolve a user query using Claude with MCP tools."""
     history = load_history(chat_id)
-
-    prev_context = ""
-    pairs = _extract_pairs(history)
-    if pairs:
-        depth = _needed_history_depth(query, history, max_depth=len(pairs))
-        if depth > 0:
-            recent = pairs[-depth:]
-            sections = "\n\n".join(
-                f"사용자: {u['content']}\n어시스턴트: {a['content']}" for u, a in recent
-            )
-            prev_context = f"\n\n이전 대화:\n{sections}\n"
-
     try:
         category_hint = classify_query(query, history=history[-5:] if history else None)
     except Exception:
         category_hint = "both"
+
+    session, seed = _pick_session(chat_id, query, thread_id, reply_to_telegram_id, reply_to_text)
+    if (session is not None and session["status"] == "open"
+            and session["context_tokens"] <= SESSION_TOKEN_BUDGET):
+        with _SESSION_LOCKS.setdefault(session["id"], threading.Lock()):
+            try:
+                return _answer(chat_id, query, category_hint, thread_id, telegram_message_id,
+                               resume=session["id"])
+            except ClaudeSessionMissing:
+                logger.warning("session %s is gone — starting a new one", session["id"])
+    if session is not None:
+        seed = _handoff(session)
+    return _answer(chat_id, query, category_hint, thread_id, telegram_message_id,
+                   seed=seed, parent=session)
+
+
+def _answer(
+    chat_id: str,
+    query: str,
+    category_hint: str,
+    thread_id: str | None,
+    telegram_message_id: int | None,
+    *,
+    resume: str | None = None,
+    seed: str = "",
+    parent: dict | None = None,
+) -> str:
+    since = datetime.now(timezone.utc) - timedelta(hours=SESSION_WINDOW_HOURS)
+    loose = _extract_pairs(conv.get_unattached_messages(chat_id, since.isoformat()))
+    loose_block = ""
+    if loose:
+        loose_block = "\n\n이 세션 밖에서 오간 대화:\n" + "\n\n".join(
+            f"사용자: {u['content']}\n어시스턴트: {a['content']}" for u, a in loose
+        )
+
+    slots = []
+    for category in ("tech", "markets"):
+        stems = sorted(p.stem for p in (workspace_dir() / "cycles" / category).glob("*.md"))
+        if stems:
+            slots.append(f"{category} {stems[-1]}")
+    slot_line = f"\n\n최신 슬롯: {', '.join(slots)}." if slots else ""
 
     prompt = (
         f"지금은 {datetime.now(_KST).strftime('%Y-%m-%d %H:%M')} KST다 "
@@ -185,25 +275,38 @@ def run_tracker(chat_id: str, query: str) -> str:
         f"질의 카테고리 힌트: {category_hint}. "
         "graph/cycle/interests 도구를 호출할 때 기본 필터로 쓰되, "
         "질문이 실제로 양쪽에 걸치면 category=None 또는 'both'로 넘긴다."
-        f"{prev_context}\n\n"
+        f"{slot_line}{seed}{loose_block}\n\n"
         f"사용자 질문: {query}"
     )
 
-    answer = run_claude(
+    turn = run_claude_turn(
         prompt,
         mcp_config=str(_MCP_CONFIG),
         model=TRACKER_MODEL,
         append_system_prompt=SYSTEM_PROMPT,
         allowed_tools=["Bash", "Read", "Edit", "Write", "Grep", "Glob"],
         permission_mode="bypassPermissions",
+        resume=resume,
     )
 
-    _persist_exchange(chat_id, query, answer)
-    return answer
+    _persist_exchange(chat_id, query, turn.text, meta={"session_id": turn.session_id})
+    conv.attach_session([m["id"] for pair in loose for m in pair], turn.session_id)
+    sessions.record_turn(
+        turn.session_id, chat_id,
+        context_tokens=turn.context_tokens,
+        title=query[:_TITLE_CHARS],
+        thread_id=thread_id,
+        parent_id=parent["id"] if parent else None,
+    )
+    if parent is not None:
+        sessions.close(parent["id"])
+    if telegram_message_id is not None:
+        sessions.map_telegram(chat_id, telegram_message_id, turn.session_id)
+    return turn.text
 
 
 def _persist_exchange(chat_id: str, query: str, answer: str,
-                      project: bool = True) -> None:
+                      project: bool = True, meta: dict | None = None) -> None:
     """Record one user→assistant turn and, unless told otherwise, mirror it
     into the graph.
 
@@ -215,9 +318,9 @@ def _persist_exchange(chat_id: str, query: str, answer: str,
     # Admin/workspace-edit answers are recorded with kind='admin' — kept for audit
     # but excluded from the conversational context that load_history returns.
     kind = "admin" if any(marker in answer for marker in _ADMIN_MARKERS) else "chat"
-    user_id = conv.add_message(chat_id, "user", query, kind=kind)
+    user_id = conv.add_message(chat_id, "user", query, kind=kind, meta=meta)
     asst_id = conv.add_message(
-        chat_id, "assistant", answer, reply_to_id=user_id, kind=kind
+        chat_id, "assistant", answer, reply_to_id=user_id, kind=kind, meta=meta
     )
 
     if kind == "chat" and project:

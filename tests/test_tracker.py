@@ -4,7 +4,12 @@ from datetime import datetime
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 from newsparser.bot.tracker import run_tracker, load_history
+from newsparser.claude.runner import ClaudeTurn
 from newsparser.store import conversations as conv
+
+
+def _turn(text="answer"):
+    return ClaudeTurn(text=text, session_id="s1", context_tokens=0)
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +42,7 @@ def test_load_history_returns_last_10_turns():
 
 def test_run_tracker_calls_claude_with_mcp_config():
     with patch("newsparser.bot.tracker.classify_query", return_value="both"), \
-         patch("newsparser.bot.tracker.run_claude", return_value="Claude answer") as mock_claude:
+         patch("newsparser.bot.tracker.run_claude_turn", return_value=_turn("Claude answer")) as mock_claude:
         answer = run_tracker(chat_id="chat123", query="FOMC 어떻게 됐어?")
     mock_claude.assert_called_once()
     args, kwargs = mock_claude.call_args
@@ -49,7 +54,7 @@ def test_run_tracker_calls_claude_with_mcp_config():
 
 def test_run_tracker_appends_to_history():
     with patch("newsparser.bot.tracker.classify_query", return_value="both"), \
-         patch("newsparser.bot.tracker.run_claude", return_value="답변"):
+         patch("newsparser.bot.tracker.run_claude_turn", return_value=_turn("답변")):
         run_tracker(chat_id="chat123", query="질문")
     history = load_history("chat123")
     assert len(history) == 2
@@ -62,10 +67,10 @@ def test_run_tracker_injects_category_hint():
 
     def fake_run_claude(prompt, **kw):
         captured["prompt"] = prompt
-        return "answer"
+        return _turn("answer")
 
     with patch("newsparser.bot.tracker.classify_query", return_value="tech") as mock_classify, \
-         patch("newsparser.bot.tracker.run_claude", side_effect=fake_run_claude):
+         patch("newsparser.bot.tracker.run_claude_turn", side_effect=fake_run_claude):
         run_tracker(chat_id="t1", query="OpenAI 새 모델 어때?")
 
     mock_classify.assert_called_once_with("OpenAI 새 모델 어때?", history=None)
@@ -101,10 +106,10 @@ def test_run_tracker_prompt_supplies_kst_clock():
 
     def fake_run_claude(prompt, **kw):
         captured["prompt"] = prompt
-        return "answer"
+        return _turn("answer")
 
     with patch("newsparser.bot.tracker.classify_query", return_value="markets"), \
-         patch("newsparser.bot.tracker.run_claude", side_effect=fake_run_claude):
+         patch("newsparser.bot.tracker.run_claude_turn", side_effect=fake_run_claude):
         run_tracker(chat_id="t1", query="마지막 사이클 언제 돌았어?")
 
     # Matched by shape + KST date, not by an exact HH:MM equal to "now" — the
@@ -141,10 +146,10 @@ def test_each_tool_declares_its_own_timestamp_timezone():
 
 def test_run_tracker_continues_if_classify_query_fails():
     def fake_run_claude(prompt, **kw):
-        return "answer"
+        return _turn("answer")
 
     with patch("newsparser.bot.tracker.classify_query", side_effect=RuntimeError("boom")), \
-         patch("newsparser.bot.tracker.run_claude", side_effect=fake_run_claude):
+         patch("newsparser.bot.tracker.run_claude_turn", side_effect=fake_run_claude):
         # must not raise — the tracker should treat classification as best-effort
         result = run_tracker(chat_id="t1", query="anything")
     assert result == "answer"
@@ -159,8 +164,8 @@ def test_ignore_marker_skips_history_save(tmp_path, monkeypatch):
     monkeypatch.setenv("WORKSPACE_DIR", str(tmp_path / "workspace"))
     import newsparser.bot.tracker as tracker
 
-    monkeypatch.setattr(tracker, "run_claude",
-                        lambda *a, **k: "추가했습니다. ignore.md updated")
+    monkeypatch.setattr(tracker, "run_claude_turn",
+                        lambda *a, **k: _turn("추가했습니다. ignore.md updated"))
     monkeypatch.setattr(tracker, "classify_query", lambda *a, **k: "both")
 
     tracker.run_tracker("chat-xyz", "무시: Opus 4.8 API 미등장")
@@ -172,7 +177,7 @@ def test_ignore_marker_skips_history_save(tmp_path, monkeypatch):
 def test_run_tracker_runs_on_opus():
     """Chat answers opt up to opus; the cron jobs keep run_claude's sonnet default."""
     with patch("newsparser.bot.tracker.classify_query", return_value="both"), \
-         patch("newsparser.bot.tracker.run_claude", return_value="답변입니다") as mock_claude:
+         patch("newsparser.bot.tracker.run_claude_turn", return_value=_turn("답변입니다")) as mock_claude:
         run_tracker(chat_id="chat123", query="질문")
     assert mock_claude.call_args.kwargs["model"] == "claude-opus-5"
 
@@ -182,7 +187,7 @@ def test_run_youtube_does_not_invoke_claude():
     from newsparser.bot.tracker import run_youtube
 
     with patch("newsparser.bot.tracker.summarize_youtube", return_value="요약"), \
-         patch("newsparser.bot.tracker.run_claude") as mock_claude:
+         patch("newsparser.bot.tracker.run_claude_turn") as mock_claude:
         run_youtube("c1", "link", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "")
 
     mock_claude.assert_not_called()
@@ -201,10 +206,10 @@ def test_standing_instructions_go_to_the_system_prompt_not_the_user_turn():
     def fake_run_claude(prompt, **kw):
         captured["prompt"] = prompt
         captured["kw"] = kw
-        return "answer"
+        return _turn("answer")
 
     with patch("newsparser.bot.tracker.classify_query", return_value="both"), \
-         patch("newsparser.bot.tracker.run_claude", side_effect=fake_run_claude):
+         patch("newsparser.bot.tracker.run_claude_turn", side_effect=fake_run_claude):
         run_tracker(chat_id="t1", query="질문")
 
     assert captured["kw"]["append_system_prompt"] == SYSTEM_PROMPT
@@ -220,10 +225,10 @@ def test_per_turn_prompt_carries_only_what_changes():
 
     def fake_run_claude(prompt, **kw):
         captured["prompt"] = prompt
-        return "answer"
+        return _turn("answer")
 
     with patch("newsparser.bot.tracker.classify_query", return_value="tech"), \
-         patch("newsparser.bot.tracker.run_claude", side_effect=fake_run_claude):
+         patch("newsparser.bot.tracker.run_claude_turn", side_effect=fake_run_claude):
         run_tracker(chat_id="t1", query="질문")
 
     prompt = captured["prompt"]
@@ -268,7 +273,7 @@ def test_tracker_answers_are_still_projected():
     import newsparser.bot.tracker as tracker
 
     with patch("newsparser.bot.tracker.classify_query", return_value="both"), \
-         patch("newsparser.bot.tracker.run_claude", return_value="답변"), \
+         patch("newsparser.bot.tracker.run_claude_turn", return_value=_turn("답변")), \
          patch("newsparser.bot.tracker._project_exchange_bg") as mock_project, \
          patch.object(tracker.threading, "Thread") as mock_thread:
         run_tracker(chat_id="chat123", query="질문")
@@ -288,10 +293,10 @@ def test_youtube_graph_opt_in_is_explained_to_the_model():
 
     def fake_run_claude(prompt, **kw):
         captured["prompt"] = prompt
-        return "answer"
+        return _turn("answer")
 
     with patch("newsparser.bot.tracker.classify_query", return_value="both"), \
-         patch("newsparser.bot.tracker.run_claude", side_effect=fake_run_claude):
+         patch("newsparser.bot.tracker.run_claude_turn", side_effect=fake_run_claude):
         run_tracker(chat_id="chat-777", query="방금 그 영상 그래프에 넣어줘")
 
     assert "지식그래프에는 들어가지 않는다" in SYSTEM_PROMPT

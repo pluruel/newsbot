@@ -14,6 +14,7 @@ from newsparser.market.fetcher import TICKERS as _MARKET_TICKERS
 from newsparser.paths import workspace_dir as _workspace
 from newsparser.store import sqlite as _sqlite_store
 from newsparser.store import conversations as _conv
+from newsparser.store import sessions as _sessions
 
 mcp = FastMCP("newsparser")
 
@@ -58,8 +59,9 @@ def graph_query(entity: str, category: str | None = None, days: int = 7) -> str:
 
 @mcp.tool()
 def read_cycle_reports(category: str | None = None, n: int = 4) -> str:
-    """Read the N most recent cycle reports. Call this first, before answering —
-    it is the standing context every other lookup builds on.
+    """Read the N most recent cycle reports — the standing context every other
+    lookup builds on. Call it before answering unless this session has already
+    read the latest slot.
     category='tech' or 'markets' reads only that category;
     'both' or None reads across both categories (merged by recency).
     Cite a report by its date. Slot and report timestamps are already KST — use
@@ -217,6 +219,7 @@ def clear_interest_events() -> str:
 def clear_conversation_history(chat_id: str | None = None) -> str:
     """Clear stored conversation history. Omit chat_id to clear every chat."""
     removed = _conv.clear_chat(chat_id)
+    _sessions.close_chat(chat_id)
     # Propagate the delete into the Neo4j projection so cleared turns stop
     # surfacing via conversations_about_entity (best-effort — SQLite is truth).
     from newsparser.graph.conversation_projector import delete_chat
@@ -413,7 +416,8 @@ def search_articles(keyword: str, category: str | None = None, n: int = 5) -> st
 @mcp.tool()
 def haiku_usage(days: int = 7) -> str:
     """Token usage of the direct-API Haiku call sites (triage, classify_article,
-    classify_query, market_headlines, graph_resolver, tracker_depth), aggregated
+    classify_query, market_headlines, graph_resolver, session_router,
+    session_summary), aggregated
     per UTC day and tag: call count, input tokens, output tokens. Returns daily
     rows plus per-tag totals for the window. Use when the user asks how many
     tokens or how much cost the Haiku classifiers are consuming."""
