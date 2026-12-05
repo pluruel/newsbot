@@ -228,6 +228,7 @@ def _build_cmd(
     allowed_tools: list[str] | None,
     permission_mode: str,
     resume: str | None,
+    partial_messages: bool = False,
 ) -> list[str]:
     # stream-json (with -p it requires --verbose) so progress is observable while
     # the run is in flight; the final "result" event carries text + usage/cost.
@@ -249,10 +250,13 @@ def _build_cmd(
     cmd += ["--permission-mode", permission_mode]
     if resume is not None:
         cmd += ["--resume", resume]
+    if partial_messages:
+        cmd += ["--include-partial-messages"]
     return cmd
 
 
-def _run_stream(cmd: list[str], timeout: int, prompt: str) -> tuple[dict, int]:
+def _run_stream(cmd: list[str], timeout: int, prompt: str,
+                on_event: Callable[[dict], None] | None = None) -> tuple[dict, int]:
     """Run claude, streaming events. Returns the final result event and the
     context size of the last assistant message.
     Raises ClaudeError on failure (including timeout and external kill)."""
@@ -299,6 +303,11 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str) -> tuple[dict, int]:
                 stdout_tail.append(line)
                 continue
             _note_event(run, event)
+            if on_event is not None:
+                try:
+                    on_event(event)
+                except Exception:
+                    logger.exception("on_event callback failed")
             if event.get("type") == "result":
                 result_event = event
             usage = (event.get("message") or {}).get("usage")
@@ -343,10 +352,12 @@ def run_claude_turn(
     allowed_tools: list[str] | None = None,
     permission_mode: str = "default",
     resume: str | None = None,
+    on_event: Callable[[dict], None] | None = None,
 ) -> ClaudeTurn:
     cmd = _build_cmd(prompt, mcp_config, model, system_prompt, append_system_prompt,
-                     allowed_tools, permission_mode, resume)
-    event, context_tokens = _run_stream(cmd, timeout, prompt)
+                     allowed_tools, permission_mode, resume,
+                     partial_messages=on_event is not None)
+    event, context_tokens = _run_stream(cmd, timeout, prompt, on_event)
     return ClaudeTurn(event.get("result", ""), event.get("session_id"), context_tokens)
 
 

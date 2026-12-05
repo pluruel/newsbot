@@ -1,0 +1,20 @@
+[Unit]
+Description=newsbot HTTP API (desktop client)
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+User=@USER@
+WorkingDirectory=@ROOT@
+EnvironmentFile=@ROOT@/.env
+Environment=NEO4J_URI=bolt://localhost:7687
+Environment=WORKSPACE_DIR=@ROOT@/workspace
+Environment=CLAUDE_BIN=@CLAUDE_BIN@
+ExecStart=@ROOT@/.venv/bin/python -m newsparser.webapi
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

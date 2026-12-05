@@ -348,3 +348,31 @@ print(json.dumps({"type": "result", "subtype": "error_max_turns",
     with pytest.raises(ClaudeError) as raised:
         run_claude("query", resume="sess-1")
     assert not isinstance(raised.value, runner.ClaudeSessionMissing)
+
+
+def test_on_event_receives_every_event_and_enables_partial_messages(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, """
+import json, sys
+print(json.dumps({"type": "stream_event", "event": {"type": "message_start"}}))
+print(json.dumps({"type": "result", "subtype": "success", "result": json.dumps(sys.argv[1:])}))
+""")
+    events = []
+
+    turn = runner.run_claude_turn("q", on_event=events.append)
+
+    assert "--include-partial-messages" in json.loads(turn.text)
+    assert [e["type"] for e in events] == ["stream_event", "result"]
+
+
+def test_no_partial_messages_without_on_event(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
+    assert "--include-partial-messages" not in _argv_of(run_claude("q"))
+
+
+def test_failing_on_event_does_not_break_the_run(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _SUCCESS_BODY)
+
+    def boom(event):
+        raise RuntimeError("client gone")
+
+    assert runner.run_claude_turn("q", on_event=boom).text == "analysis output"

@@ -18,6 +18,7 @@ from newsparser.bots.core.jobs import JobManager
 from newsparser.bots.core.registry import BotRegistry
 from newsparser.bots.core.types import Bot, Cron
 from newsparser.paths import workspace_dir
+from newsparser.store.threads import APP_CHAT_PREFIX
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -131,6 +132,8 @@ async def _poll_job_requests(ptb_ctx: ContextTypes.DEFAULT_TYPE) -> None:
         name = req["bot"]
         bot = next((b for b in registry.all() if b.name == name), None)
         chat_id = req.get("chat_id")
+        if chat_id and chat_id.startswith(APP_CHAT_PREFIX):
+            chat_id = None
         ctx = _make_ctx(name, ptb_ctx.bot, chat_id=chat_id)
         if bot is None:
             logger.warning("Job request for unknown bot %r ignored", name)

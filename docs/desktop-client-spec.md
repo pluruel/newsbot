@@ -1,6 +1,6 @@
 # Newsbot desktop client — spec for a separate project
 
-Status: draft, 2026-12-05. Nothing in this document is implemented yet.
+Status: 2026-12-06. The server API is implemented in this repo (`newsparser/webapi.py`, unit `newsbot-api`). The desktop client is not started.
 
 ## Why
 
@@ -43,57 +43,76 @@ Non-goals for the client: mobile, replacing Telegram, offline use, running Claud
 
 Base URL is configurable in the app: `{API_BASE_URL}`. The server is reachable only inside the existing Tailscale network, behind the existing Nginx Proxy Manager with TLS. No extra auth is planned.
 
+All bodies are JSON. Errors are `{ "error": "..." }` with 400 (bad input), 403 (read-only thread or foreign origin), 404, 409 (conflict) or 503 (Neo4j down). Timestamps from conversation endpoints are UTC ISO-8601. `GET /health` returns `{ "ok": true }`.
+
 ### Threads
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/threads` | List threads: `id`, `title`, `source` (`app` / `telegram`), `last_message_at`. |
-| POST | `/threads` | Create an app thread. Returns `id`. |
-| GET | `/threads/{id}/messages` | Messages, oldest first: `id`, `role`, `content`, `ts`, `kind`. |
-| POST | `/threads/{id}/messages` | Send a question. Body: `{ "text": "..." }`. Response is an SSE stream (below). |
-| POST | `/threads/{id}/cancel` | Cancel the in-flight answer. |
+| GET | `/threads` | List threads, newest activity first: `id`, `title`, `source` (`app` / `telegram`), `last_message_at`. |
+| POST | `/threads` | Create an app thread. Optional body `{ "title": "..." }`; without one, the first question becomes the title. Returns 201 `{ "id": "..." }`. |
+| GET | `/threads/{id}/messages?n=` | Latest `n` messages (default 500), oldest first: `id`, `role`, `content`, `ts`, `kind`, `refs`. |
+| POST | `/threads/{id}/messages` | Send a question. Body: `{ "text": "..." }`. Response is an SSE stream (below). 409 while an answer for this thread is in flight. |
+| POST | `/threads/{id}/cancel` | Cancel the in-flight answer. 202, or 404 when nothing is running. |
 
 A thread is the client's only handle on a conversation. The server decides which Claude session backs it and may rotate sessions behind one thread. The client never sees or sends a Claude session id.
+
+The Telegram chat is one read-only thread with id `telegram` (posting to it returns 403). `kind` is `chat` for normal turns and `admin` for workspace edits; the client may hide `admin`.
+
+A message containing a YouTube link is summarised by Gemini, as in Telegram. That stream carries only `final` (or `error`), and it cannot be cancelled.
 
 ### SSE events for an answer
 
 | Event | Data | Meaning |
 |---|---|---|
-| `tool` | `{ "name": "...", "summary": "..." }` | A tool call started. |
+| `tool` | `{ "name": "...", "summary": "..." }` | A tool call started. `name` drops the `mcp__newsparser__` prefix; `summary` is the tool input as JSON, cut to 200 chars. |
 | `delta` | `{ "text": "..." }` | Partial answer text. |
 | `final` | `{ "message_id": "...", "text": "...", "refs": [...] }` | Complete answer, already stored. `refs` lists cited reports, articles and entities for the right pane. |
-| `error` | `{ "message": "..." }` | The run failed or was cancelled. |
+| `error` | `{ "message": "..." }` | The run failed, or `"cancelled"`. Nothing is stored. |
 
 The stream ends after `final` or `error`. If the connection drops mid-answer, the client reloads `/threads/{id}/messages`; the answer is stored server-side either way.
 
+Deltas include any text the model writes before a tool call. Clear the streamed text on each `tool` event, and replace it with `final.text`, which is authoritative. Lines starting with `:` are keep-alive pings (every 15s) and carry no data.
+
+`refs` items, also stored on the assistant message and returned by `GET /threads/{id}/messages`:
+
+| `type` | Fields | Source | Open with |
+|---|---|---|---|
+| `entity` | `name` | `graph_query` calls during the answer | `/graph/entity/{name}` |
+| `market` | `instruments`, `start`, `end`, `freq` | `market_query` calls | `/market` |
+| `report` | `category`, `slot` | `YYYY-MM-DD-HH` or `YYYY-MM-DD HH` in the answer that matches a stored cycle report | `/reports/{category}/{slot}` |
+| `article` | `url` | URLs in the answer | open in a browser |
+
 ### Read-only data
 
-| Method | Path | Backed by |
+| Method | Path | Returns |
 |---|---|---|
-| GET | `/reports?category=&n=` | `workspace/cycles/{tech,markets}`, weekly, market_daily |
-| GET | `/reports/{category}/{slot}` | One report |
-| GET | `/graph/entity/{name}?days=` | Neo4j context and influence chains |
-| GET | `/market?instruments=&start=&end=&freq=` | Market store (SPX, NDX, KOSPI, USDKRW, USDJPY, DXY, VIX, TNX) |
-| GET | `/articles/search?q=&category=&n=` | Ingested articles |
+| GET | `/reports?category=&n=` | `[{ "category", "slot" }]`, newest first (default 20). `category` is `tech`, `markets` or `weekly`; omitted means all. |
+| GET | `/reports/{category}/{slot}` | `{ "category", "slot", "content" }`. The `## Graph updates` block is stripped. |
+| GET | `/graph/entity/{name}?days=&category=` | `{ "entity", "neighbors": [{ "name", "label", "mentions" }], "chains": [{ "chain", "depth" }] }`. `days` defaults to 7. |
+| GET | `/market?instruments=&start=&end=&freq=` | `{ "SPX": [rows], ... }`. Instruments are comma-separated (SPX, NDX, KOSPI, USDKRW, USDJPY, DXY, VIX, TNX). Dates are `YYYY-MM-DD`. `freq` is `1d` (default; rows carry the market's session `date`), `1h` or `15m` (rows carry a UTC `ts`). |
+| GET | `/articles/search?q=&category=&n=` | `[{ "guid", "title", "url", "source", "category", "published", "preview" }]`, newest first (default 10, max 50). `preview` is the first 600 characters of the body. |
+
+`market_daily` writes no report file, only bars into the market store, so it has no `/reports` category. Read its data through `/market`.
 
 ### Jobs
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/jobs` | Running and recent jobs. |
-| POST | `/jobs` | Start a job: `{ "bot": "cycle" }`. |
-| DELETE | `/jobs/{id}` | Kill a job. The client asks for confirmation first. |
+| GET | `/jobs` | `{ "updated_at", "running": [...], "recent": [...] }`, the dispatcher's `jobs.json`. Times are KST. |
+| POST | `/jobs` | Start a job: `{ "bot": "cycle" }` (`cycle`, `weekly`, `reflect`, `market_daily`). 202 when queued, 409 if already running. The dispatcher picks it up within ~3s. |
+| DELETE | `/jobs/{id}` | Kill a running job. 202, or 404. The client asks for confirmation first. |
 
 ## Server-side notes (for the newsbot repo)
 
-- Run the API as its own systemd unit, separate from the dispatcher, so restarting the API does not kill background jobs. Job start and kill go through the dispatcher's existing file queue.
-- Token-level `delta` events need `--include-partial-messages` on the `claude` call. Without it the stream carries whole assistant messages only.
-- Nginx Proxy Manager buffers responses by default. The proxy host needs `proxy_buffering off;` for the SSE route, or answers arrive in one piece.
-- CORS: allow the Tauri webview origins, `http://tauri.localhost` (Windows) and `tauri://localhost` (Linux), plus the Vite dev origin.
-- Answers to app threads are stored in `conversations.db` like Telegram turns, under a per-thread chat id, so search and graph projection keep working.
+- The API is its own systemd unit, `newsbot-api`, separate from the dispatcher, so restarting the API does not kill background jobs. Job start and kill go through the dispatcher's existing file queue. Chat answers run inside the API process.
+- It listens on `NEWSBOT_API_HOST:NEWSBOT_API_PORT` (default `127.0.0.1:8765`). If Nginx Proxy Manager runs in a container, bind to an address the container can reach.
+- Token-level `delta` events use `--include-partial-messages` on the `claude` call.
+- SSE responses send `X-Accel-Buffering: no`, which turns off Nginx buffering for that response. `proxy_buffering off;` on the proxy host is not needed, but does no harm.
+- CORS allows `NEWSBOT_API_ORIGINS` (default `http://tauri.localhost`, `tauri://localhost`, `http://localhost:5173`). The same list guards writes: a POST or DELETE whose `Origin` header is not on it gets 403. Requests without an `Origin` header (curl, the Rust side) are allowed. Add the dev origin there if Vite runs on another port.
+- Answers to app threads are stored in `conversations.db` like Telegram turns, under chat id `app:{thread_id}`, so search and graph projection keep working.
 
 ## Open items
 
-- Shape of `refs`: how the server extracts cited reports, articles and entities from an answer.
-- Whether the Telegram chat is shown as one read-only thread or split by the server's session boundaries.
+- `refs` is a first cut: entities and market ranges come from the tool calls, reports and articles from the answer text. Reports read but not cited, and articles cited by title only, are missed.
 - Whether desktop notifications are wanted for finished jobs (would be the first real use of the Rust side).

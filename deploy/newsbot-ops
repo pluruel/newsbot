@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # newsbot-ops — the single unattended-root entry point for the newsbot host.
 #
-# Installed to /usr/local/sbin/newsbot-ops (root:root, 755) by deploy/install.sh
+# Installed to /usr/local/sbin/newsbot-ops (root:root, 755) by ./deploy.sh
 # and whitelisted in /etc/sudoers.d/newsbot with NOPASSWD. The repo copy is only
 # a template (@USER@/@ROOT@ are substituted at install time); editing it does
-# NOTHING until a human re-runs install.sh with sudo — that manual step is the
+# NOTHING until a human runs ./deploy.sh and approves the diff — that manual step is the
 # security boundary between "claude can edit the repo" and "runs as root".
 #
 # Every input is validated against the fixed whitelists below. Never

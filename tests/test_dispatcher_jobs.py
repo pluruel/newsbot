@@ -95,3 +95,26 @@ async def test_cron_skip_notifies_telegram(tmp_path, monkeypatch):
 
     release.set()
     await jm.running_for("cycle").task
+
+
+async def test_job_requests_from_app_threads_do_not_target_telegram(tmp_path, monkeypatch):
+    seen = []
+
+    async def run(ctx):
+        seen.append(ctx.telegram.chat_id)
+
+    bot = Bot(name="cycle", triggers=[], run=run, background=True)
+    jm = JobManager(tmp_path)
+    monkeypatch.setattr(dispatcher, "jobs", jm)
+    monkeypatch.setattr(dispatcher, "registry", _Registry([bot]))
+    req_dir = tmp_path / "job-requests"
+    req_dir.mkdir()
+    (req_dir / "r.json").write_text(json.dumps({"bot": "cycle", "chat_id": "app:abc"}))
+
+    await dispatcher._poll_job_requests(MagicMock())
+    for _ in range(100):
+        if seen:
+            break
+        await asyncio.sleep(0.01)
+
+    assert seen == [None]

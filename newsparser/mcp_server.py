@@ -7,7 +7,9 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 
 from newsparser.graph.traversal import get_context, get_influence_chain, format_context_for_claude
-from newsparser.bots.core.jobs import KILL_FILE, REQUEST_DIR, STATE_FILE
+from newsparser.bots.core.jobs import (
+    STARTABLE_BOTS, STATE_FILE, enqueue_kill, enqueue_start, read_state,
+)
 from newsparser.classifier import classify_query as _classify_query_impl
 from newsparser.market import store as _market_store
 from newsparser.market.fetcher import TICKERS as _MARKET_TICKERS
@@ -523,9 +525,6 @@ def job_status() -> str:
     return "\n".join(lines)
 
 
-_STARTABLE_BOTS = {"cycle", "weekly", "reflect", "market_daily"}
-
-
 @mcp.tool()
 def start_job(bot: str, chat_id: str | None = None) -> str:
     """백그라운드 작업을 시작한다 (허용: cycle, weekly, reflect, market_daily).
@@ -536,26 +535,15 @@ def start_job(bot: str, chat_id: str | None = None) -> str:
     slot·category를 사용자에게 되묻지 마라 — start_job에는 그런 인자가 없고,
     cycle은 현재 시각(KST) 슬롯으로 tech·markets 양쪽을 자동으로 돈다.
     실행 지시에는 언제나 start_job만 쓴다."""
-    if bot not in _STARTABLE_BOTS:
-        return f"'{bot}'은 시작할 수 없는 작업이다. 허용: {sorted(_STARTABLE_BOTS)}."
-    ws = _workspace()
-    try:
-        state = json.loads((ws / STATE_FILE).read_text())
-    except (OSError, json.JSONDecodeError):
-        state = {}
+    if bot not in STARTABLE_BOTS:
+        return f"'{bot}'은 시작할 수 없는 작업이다. 허용: {sorted(STARTABLE_BOTS)}."
+    state = read_state(_workspace())
     running = next((j for j in state.get("running", []) if j.get("bot") == bot), None)
     if running is not None:
         return (f"{bot}은 이미 실행 중이다 (#{running['id']}, "
                 f"{running.get('started_at', '?')} 시작). job_status()로 확인해라.")
 
-    import uuid
-    req_dir = ws / REQUEST_DIR
-    req_dir.mkdir(parents=True, exist_ok=True)
-    req = {"bot": bot, "chat_id": chat_id,
-           "requested_at": datetime.now(timezone.utc).isoformat()}
-    tmp = req_dir / f".{uuid.uuid4().hex}.tmp"
-    tmp.write_text(json.dumps(req, ensure_ascii=False))
-    tmp.rename(req_dir / f"{uuid.uuid4().hex}.json")
+    enqueue_start(_workspace(), bot, chat_id)
     return (f"{bot} 시작 요청 접수 — 디스패처가 수 초 내에 실행한다. "
             "진행 상황은 job_status()로 확인할 수 있다.")
 
@@ -576,25 +564,18 @@ def kill_job(job_id: int) -> str:
     # This process only records the request; the dispatcher's poll picks it up
     # and kills the job's claude subprocesses in-process (killing a pid from
     # here would risk a stale/reused pid or a different container's namespace).
-    kill_path = ws / KILL_FILE
-    try:
-        ids = json.loads(kill_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        ids = []
-    if job_id not in ids:
-        ids.append(job_id)
-    kill_path.write_text(json.dumps(ids))
+    enqueue_kill(ws, job_id)
     return (f"#{job_id} {job['bot']} 중단 요청 접수 — 디스패처가 수 초 내에 작업을 종료하고 "
             "🛑 메시지로 확인해줄 것이다.")
 
 
 # --- Ops tools -------------------------------------------------------------
 # All privileged operations go through /usr/local/sbin/newsbot-ops — a
-# root-owned script installed OUTSIDE the repo by deploy/install.sh and
+# root-owned script installed OUTSIDE the repo by ./deploy.sh and
 # whitelisted in sudoers with NOPASSWD. That script (not this code) validates
 # actions/services, so a compromised or injected claude run editing this repo
-# cannot escalate: changing the repo copy does nothing until a human re-runs
-# install.sh with sudo.
+# cannot escalate: changing the repo copy does nothing until a human runs
+# ./deploy.sh and approves the diff.
 
 _ALLOWED_SERVICES = {"neo4j", "poller", "dispatcher"}
 _OPS_BIN = os.environ.get("NEWSBOT_OPS_BIN", "/usr/local/sbin/newsbot-ops")
@@ -607,7 +588,7 @@ def _run_ops(args: list[str], timeout: int = 30) -> tuple[str | None, str | None
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
-        return None, "sudo 또는 newsbot-ops가 없다 — 이 호스트에서 deploy/install.sh를 먼저 실행해야 한다."
+        return None, "sudo 또는 newsbot-ops가 없다 — 이 호스트에서 ./deploy.sh를 먼저 실행해야 한다."
     except subprocess.SubprocessError as e:
         return None, f"newsbot-ops 실행 실패: {e}"
     if result.returncode != 0:
@@ -622,7 +603,7 @@ def service_status() -> str:
     and their state. Use this before restarting anything or when the user asks about
     system health.
     These ops tools shell out to the root-owned newsbot-ops script, which is the
-    single command the service user may sudo (deploy/install.sh writes exactly one
+    single command the service user may sudo (deploy.sh writes exactly one
     NOPASSWD sudoers entry for it). Use them rather than running docker/systemctl
     in Bash: those need a password there and fail non-interactively."""
     out, err = _run_ops(["status"])
