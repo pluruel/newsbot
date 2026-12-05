@@ -1,0 +1,9 @@
+[Unit]
+Description=newsbot claude CLI update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+ExecStart=@CLAUDE_BIN@ update

@@ -138,6 +138,27 @@ def init_conv_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_interest_events_ts
                 ON interest_events(ts);
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                id             TEXT PRIMARY KEY,
+                chat_id        TEXT NOT NULL,
+                thread_id      TEXT,
+                parent_id      TEXT,
+                title          TEXT,
+                last_used_at   TEXT NOT NULL,
+                turns          INTEGER NOT NULL DEFAULT 1,
+                context_tokens INTEGER NOT NULL DEFAULT 0,
+                status         TEXT NOT NULL DEFAULT 'open'
+            );
+            CREATE INDEX IF NOT EXISTS idx_sessions_chat_used
+                ON sessions(chat_id, last_used_at);
+
+            CREATE TABLE IF NOT EXISTS telegram_messages (
+                chat_id             TEXT NOT NULL,
+                telegram_message_id INTEGER NOT NULL,
+                session_id          TEXT NOT NULL,
+                PRIMARY KEY (chat_id, telegram_message_id)
+            );
             """
         )
         conn.commit()
@@ -228,6 +249,51 @@ def get_recent_messages(
             (chat_id, *kinds, n),
         ).fetchall()
     return [_row_to_dict(r) for r in reversed(rows)]
+
+
+def get_session_messages(
+    session_id: str,
+    kinds: tuple[str, ...] = _DEFAULT_KINDS,
+) -> list[dict]:
+    placeholders = ",".join("?" for _ in kinds)
+    with _connection() as conn:
+        rows = conn.execute(
+            f"""SELECT * FROM messages
+                WHERE json_extract(meta, '$.session_id') = ? AND kind IN ({placeholders})
+                ORDER BY ts, rowid""",
+            (session_id, *kinds),
+        ).fetchall()
+    return [_row_to_dict(r) for r in rows]
+
+
+def get_unattached_messages(
+    chat_id: str,
+    since: str,
+    kinds: tuple[str, ...] = _DEFAULT_KINDS,
+) -> list[dict]:
+    placeholders = ",".join("?" for _ in kinds)
+    with _connection() as conn:
+        rows = conn.execute(
+            f"""SELECT * FROM messages
+                WHERE chat_id = ? AND ts >= ? AND kind IN ({placeholders})
+                  AND json_extract(meta, '$.session_id') IS NULL
+                ORDER BY ts, rowid""",
+            (chat_id, since, *kinds),
+        ).fetchall()
+    return [_row_to_dict(r) for r in rows]
+
+
+def attach_session(message_ids: list[str], session_id: str) -> None:
+    if not message_ids:
+        return
+    placeholders = ",".join("?" for _ in message_ids)
+    with _connection() as conn:
+        conn.execute(
+            f"""UPDATE messages
+                SET meta = json_set(COALESCE(meta, '{{}}'), '$.session_id', ?)
+                WHERE id IN ({placeholders})""",
+            (session_id, *message_ids),
+        )
 
 
 def get_message(message_id: str) -> dict | None:

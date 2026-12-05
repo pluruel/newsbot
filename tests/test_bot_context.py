@@ -45,6 +45,13 @@ def test_telegram_sender_does_nothing_without_bot():
     asyncio.get_event_loop().run_until_complete(sender.send("hello"))
 
 
+async def test_telegram_sender_returns_the_sent_message_id():
+    mock_bot = AsyncMock()
+    mock_bot.send_message.return_value = MagicMock(message_id=555)
+    sender = TelegramSender(bot=mock_bot, chat_id="123")
+    assert await sender.send("hello") == 555
+
+
 @pytest.mark.asyncio
 async def test_context_run_in_thread():
     ctx = make_ctx()

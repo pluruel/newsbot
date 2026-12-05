@@ -22,9 +22,10 @@ class _Sender:
 
     async def send(self, text):
         self.sent.append(text)
+        return 555
 
 
-def _ctx(text):
+def _ctx(text, reply_to=None):
     from newsparser.bots import Context
 
     sender = _Sender()
@@ -32,7 +33,8 @@ def _ctx(text):
         bot_name="tracker",
         workspace=SimpleNamespace(),
         telegram=sender,
-        message=SimpleNamespace(text=text, chat_id=42),
+        message=SimpleNamespace(text=text, chat_id=42, message_id=100,
+                                reply_to_message=reply_to),
     ), sender
 
 
@@ -85,3 +87,37 @@ async def test_rebuild_command_still_short_circuits():
     rebuild.assert_called_once()
     claude.assert_not_called()
     gem.assert_not_called()
+
+
+async def test_tracker_receives_the_telegram_message_id():
+    ctx, _ = _ctx("FOMC 어떻게 됐어?")
+    with patch.object(tracker_bot, "run_tracker", return_value="답변") as claude:
+        await tracker_bot.run(ctx)
+
+    assert claude.call_args.kwargs["telegram_message_id"] == 100
+    assert claude.call_args.kwargs.get("reply_to_telegram_id") is None
+
+
+async def test_reply_passes_the_replied_message_to_the_tracker():
+    replied = SimpleNamespace(message_id=77, text="[마켓 사이클] 연준 동결")
+    ctx, _ = _ctx("이거 더 자세히", reply_to=replied)
+    with patch.object(tracker_bot, "run_tracker", return_value="답변") as claude:
+        await tracker_bot.run(ctx)
+
+    assert claude.call_args.kwargs["reply_to_telegram_id"] == 77
+    assert claude.call_args.kwargs["reply_to_text"] == "[마켓 사이클] 연준 동결"
+
+
+async def test_sent_answer_is_linked_to_the_questions_session():
+    from newsparser.store import sessions
+
+    def answer(**kw):
+        sessions.record_turn("s1", kw["chat_id"], context_tokens=100)
+        sessions.map_telegram(kw["chat_id"], kw["telegram_message_id"], "s1")
+        return "답변"
+
+    ctx, _ = _ctx("FOMC 어떻게 됐어?")
+    with patch.object(tracker_bot, "run_tracker", side_effect=answer):
+        await tracker_bot.run(ctx)
+
+    assert sessions.for_telegram("42", 555)["id"] == "s1"

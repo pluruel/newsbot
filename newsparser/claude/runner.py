@@ -7,6 +7,7 @@ import threading
 import time
 from collections import deque
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -24,6 +25,21 @@ class ClaudeKilled(ClaudeError):
     """The subprocess was terminated by kill_job() — an intentional user kill,
     not a failure. Scripts that swallow per-step errors must re-raise this so
     the JobManager can stop the job and report 🛑."""
+
+
+class ClaudeSessionMissing(ClaudeError):
+    pass
+
+
+@dataclass
+class ClaudeTurn:
+    text: str
+    session_id: str | None
+    context_tokens: int
+
+
+_SESSION_MISSING = "No conversation found with session ID"
+_CONTEXT_USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
 # Job id set by the JobManager before a bot runs. asyncio.to_thread copies the
@@ -211,6 +227,7 @@ def _build_cmd(
     append_system_prompt: str | None,
     allowed_tools: list[str] | None,
     permission_mode: str,
+    resume: str | None,
 ) -> list[str]:
     # stream-json (with -p it requires --verbose) so progress is observable while
     # the run is in flight; the final "result" event carries text + usage/cost.
@@ -230,11 +247,14 @@ def _build_cmd(
     # defaultMode, so a call site that forgets the kwarg gets deny-by-default,
     # not a silent escalation to whatever the settings file says.
     cmd += ["--permission-mode", permission_mode]
+    if resume is not None:
+        cmd += ["--resume", resume]
     return cmd
 
 
-def _run_stream(cmd: list[str], timeout: int, prompt: str) -> dict:
-    """Run claude, streaming events. Returns the final result event.
+def _run_stream(cmd: list[str], timeout: int, prompt: str) -> tuple[dict, int]:
+    """Run claude, streaming events. Returns the final result event and the
+    context size of the last assistant message.
     Raises ClaudeError on failure (including timeout and external kill)."""
     try:
         proc = subprocess.Popen(
@@ -264,6 +284,7 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str) -> dict:
     timer.start()
 
     result_event: dict | None = None
+    context_tokens = 0
     # Non-JSON stdout lines are diagnostics (tracebacks, partial output) — keep a
     # tail so a nonzero exit with an empty stderr still surfaces a clue.
     stdout_tail: deque[str] = deque(maxlen=20)
@@ -280,6 +301,9 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str) -> dict:
             _note_event(run, event)
             if event.get("type") == "result":
                 result_event = event
+            usage = (event.get("message") or {}).get("usage")
+            if event.get("type") == "assistant" and usage:
+                context_tokens = sum(usage.get(key) or 0 for key in _CONTEXT_USAGE_KEYS)
         proc.wait()
         drain.join(timeout=5)
     finally:
@@ -291,6 +315,9 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str) -> dict:
     if run.killed:
         raise ClaudeKilled(f"claude run killed by kill request (job #{run.job_id})")
     stderr = (stderr_chunks[0] if stderr_chunks else "") or ""
+    if _SESSION_MISSING in stderr or any(
+            _SESSION_MISSING in str(error) for error in (result_event or {}).get("errors") or []):
+        raise ClaudeSessionMissing(f"claude session not found: {stderr[:300]}")
     if proc.returncode != 0:
         detail = f"stderr={stderr[:500]}"
         if stdout_tail:
@@ -303,7 +330,24 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str) -> dict:
             f"claude result error ({result_event.get('subtype')}): "
             f"{str(result_event.get('result', ''))[:300]}"
         )
-    return result_event
+    return result_event, context_tokens
+
+
+def run_claude_turn(
+    prompt: str,
+    timeout: int = 1500,
+    mcp_config: str | None = None,
+    model: str = "claude-sonnet-5",
+    system_prompt: str | None = None,
+    append_system_prompt: str | None = None,
+    allowed_tools: list[str] | None = None,
+    permission_mode: str = "default",
+    resume: str | None = None,
+) -> ClaudeTurn:
+    cmd = _build_cmd(prompt, mcp_config, model, system_prompt, append_system_prompt,
+                     allowed_tools, permission_mode, resume)
+    event, context_tokens = _run_stream(cmd, timeout, prompt)
+    return ClaudeTurn(event.get("result", ""), event.get("session_id"), context_tokens)
 
 
 def run_claude(
@@ -315,6 +359,7 @@ def run_claude(
     append_system_prompt: str | None = None,
     allowed_tools: list[str] | None = None,
     permission_mode: str = "default",
+    resume: str | None = None,
 ) -> str:
     """Invoke claude CLI headless and return the result text. Raises ClaudeError on failure (including timeout).
 
@@ -324,7 +369,5 @@ def run_claude(
     Standing instructions belong in `append_system_prompt`, not `prompt`: it is
     the system-prompt slot, so it is not re-read as fresh user content every
     call. Use `system_prompt` only to replace Claude Code's default wholesale."""
-    cmd = _build_cmd(prompt, mcp_config, model, system_prompt, append_system_prompt,
-                     allowed_tools, permission_mode)
-    event = _run_stream(cmd, timeout, prompt)
-    return event.get("result", "")
+    return run_claude_turn(prompt, timeout, mcp_config, model, system_prompt,
+                           append_system_prompt, allowed_tools, permission_mode, resume).text

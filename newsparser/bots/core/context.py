@@ -17,16 +17,16 @@ class TelegramSender:
     chat_id: str | None = None
     alert_chat_id: str = field(default_factory=lambda: os.environ.get("TELEGRAM_ALERT_CHAT_ID", ""))
 
-    async def send(self, text: str) -> None:
+    async def send(self, text: str) -> int | None:
         from telegram.error import NetworkError
 
         target = self.chat_id or self.alert_chat_id
         if not (self.bot and target):
-            return
+            return None
         for attempt in range(1, _SEND_RETRIES + 1):
             try:
-                await self.bot.send_message(chat_id=target, text=text[:4096])
-                return
+                sent = await self.bot.send_message(chat_id=target, text=text[:4096])
+                return sent.message_id
             except NetworkError:
                 if attempt == _SEND_RETRIES:
                     raise

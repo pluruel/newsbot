@@ -69,6 +69,8 @@ render() {
 
 render "$ROOT/deploy/newsbot-poller.service" /etc/systemd/system/newsbot-poller.service
 render "$ROOT/deploy/newsbot-dispatcher.service" /etc/systemd/system/newsbot-dispatcher.service
+render "$ROOT/deploy/newsbot-claude-update.service" /etc/systemd/system/newsbot-claude-update.service
+render "$ROOT/deploy/newsbot-claude-update.timer" /etc/systemd/system/newsbot-claude-update.timer
 
 # newsbot-ops: root-owned, outside the repo — the only unattended-root path.
 render "$ROOT/deploy/newsbot-ops" /usr/local/sbin/newsbot-ops
@@ -85,10 +87,12 @@ rm -f "$sudoers_tmp"
 
 systemctl daemon-reload
 systemctl enable newsbot-poller.service newsbot-dispatcher.service
+systemctl enable --now newsbot-claude-update.timer
 
 cat <<EOF
 Installed:
   /etc/systemd/system/newsbot-{poller,dispatcher}.service  (user=$USER_NAME, root=$ROOT)
+  /etc/systemd/system/newsbot-claude-update.{service,timer} (daily: $CLAUDE_BIN update)
   /usr/local/sbin/newsbot-ops                               (root:root 755)
   /etc/sudoers.d/newsbot                                    (NOPASSWD: newsbot-ops only)
 
