@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from newsparser.store.sqlite import (
     init_db, is_seen, mark_seen, insert_article, get_unprocessed,
     mark_processed, record_alert, get_alerted_guids, get_unclassified, update_category,
-    get_between, _connection,
+    get_between, search_articles, _connection,
 )
 
 def test_init_db_creates_tables():
@@ -238,3 +238,15 @@ def test_feed_health_roundtrip():
     row = [r for r in get_failing_feeds(min_consecutive=0) if r["source"] == "중앙일보"][0]
     assert row["consecutive_failures"] == 0
     assert row["last_ok"] is not None
+
+
+
+def test_search_articles_orders_by_parsed_publish_date_across_formats():
+    insert_article("jul", "Fed", "AI speech", "https://e/1", "Wed, 8 Jul 2026 18:00:00 GMT", "b")
+    insert_article("dec", "Reuters", "AI chips", "https://e/2", "2026-12-05T09:00:00+00:00", "b")
+    insert_article("sep", "MK", "AI 투자", "https://e/3", "Wed, 30 Sep 2026 23:39:23 +09:00", "b")
+    insert_article("nov", "Bloomberg", "AI deal", "https://e/4", "Mon, 2 Nov 2026 01:00:00 GMT", "b")
+    insert_article("other", "Reuters", "Oil", "https://e/5", "2026-12-06T00:00:00+00:00", "b")
+
+    assert [r["guid"] for r in search_articles("AI", limit=3)] == ["dec", "nov", "sep"]
+    assert search_articles("nothing-matches") == []
