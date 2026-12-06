@@ -312,6 +312,29 @@ def test_context_tokens_come_from_the_last_assistant_message_not_the_run_total(
     assert runner.run_claude_turn("query").context_tokens == 20 + 3000 + 700
 
 
+_PERMISSION_DENIED_BODY = """
+import json
+print(json.dumps({"type": "assistant", "message": {
+    "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                 "input": {"command": "cat .env"}}],
+    "usage": {"input_tokens": 10, "cache_read_input_tokens": 1000,
+              "cache_creation_input_tokens": 500, "output_tokens": 40}}}))
+print(json.dumps({"type": "system", "subtype": "permission_denied", "tool_name": "Bash",
+                  "tool_use_id": "t1", "decision_reason_type": "rule",
+                  "message": "Permission to use Bash has been denied."}))
+print(json.dumps({"type": "result", "subtype": "success", "result": "answer",
+                  "session_id": "sess-abc"}))
+"""
+
+
+def test_permission_denied_event_with_string_message_does_not_break_the_run(
+        tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _PERMISSION_DENIED_BODY)
+    turn = runner.run_claude_turn("query")
+    assert turn.text == "answer"
+    assert turn.context_tokens == 10 + 1000 + 500
+
+
 def test_cache_ttl_follows_the_reported_cache_writes(tmp_path, monkeypatch):
     _fake_claude(tmp_path, monkeypatch, _SESSION_BODY)
     assert runner.run_claude_turn("query").cache_ttl_seconds == 300

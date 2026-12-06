@@ -312,11 +312,12 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str,
                     logger.exception("on_event callback failed")
             if event.get("type") == "result":
                 result_event = event
-            usage = (event.get("message") or {}).get("usage")
-            if event.get("type") == "assistant" and usage:
-                context_tokens = sum(usage.get(key) or 0 for key in _CONTEXT_USAGE_KEYS)
-                if (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens"):
-                    cache_ttl_seconds = 3600
+            if event.get("type") == "assistant":
+                usage = (event.get("message") or {}).get("usage")
+                if usage:
+                    context_tokens = sum(usage.get(key) or 0 for key in _CONTEXT_USAGE_KEYS)
+                    if (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens"):
+                        cache_ttl_seconds = 3600
         proc.wait()
         drain.join(timeout=5)
     finally:
