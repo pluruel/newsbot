@@ -219,7 +219,7 @@ Run it as the service user, not with `sudo`; it calls `sudo` itself. It is idemp
 6. Restarts `newsbot-poller`, `newsbot-dispatcher` and `newsbot-api` and prints their state.
 
 The dispatcher unit waits for the neo4j bolt port (`ExecStartPre`, up to 120s), so a cold boot
-is safe. From inside a claude run, use `sudo -n newsbot-ops restart dispatcher` instead (detached
+is safe. From inside a claude run, use `sudo -n newsbot-ops restart dispatcher` (or `api`) instead (detached
 restart with an import guard); `deploy.sh` cannot run there because it needs a sudo password.
 
 Privileged ops (service restart/status/logs) go through `/usr/local/sbin/newsbot-ops`, a

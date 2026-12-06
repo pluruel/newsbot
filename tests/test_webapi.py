@@ -156,6 +156,16 @@ def test_answer_streams_tool_delta_and_final_then_is_stored(client, workspace):
     assert threads.get(thread_id)["title"] == "엔비디아 어때?"
 
 
+def test_clock_time_at_a_slot_hour_is_not_a_report_ref(workspace):
+    (workspace / "cycles" / "tech").mkdir(parents=True)
+    (workspace / "cycles" / "tech" / "2026-12-05-09.md").write_text("리포트")
+    report = {"type": "report", "category": "tech", "slot": "2026-12-05-09"}
+
+    assert webapi._refs("KOSPI는 2026-12-05 09:15 KST 기준 2,731.40이다.", []) == []
+    assert webapi._refs("2026-12-05 09 슬롯 기준이다.", []) == [report]
+    assert webapi._refs("(2026-12-05-09)", []) == [report]
+
+
 def test_follow_up_resumes_the_threads_session(client):
     thread_id = client.post("/threads").json()["id"]
 

@@ -37,11 +37,12 @@ TELEGRAM_THREAD = "telegram"
 REPORT_CATEGORIES = ("tech", "markets", "weekly")
 DEFAULT_ORIGINS = "http://tauri.localhost,tauri://localhost,http://localhost:5173"
 PING_SECONDS = 15
+SHUTDOWN_GRACE_SECONDS = 5
 _TITLE_CHARS = 80
 _ARTICLE_PREVIEW = 600
 _MCP_PREFIX = "mcp__newsparser__"
 _SLOT = re.compile(r"^\d{4}-\d{2}-\d{2}(-\d{2})?$")
-_SLOT_IN_TEXT = re.compile(r"\b(\d{4}-\d{2}-\d{2})[- ](\d{2})\b")
+_SLOT_IN_TEXT = re.compile(r"\b(\d{4}-\d{2}-\d{2})[- ](\d{2})\b(?!:)")
 _URL_IN_TEXT = re.compile(r"https?://[^\s<>()\[\]\"']+")
 _RUN_TAGS = itertools.count(1)
 
@@ -387,7 +388,8 @@ def main() -> None:
     market_store.init_market_db()
     uvicorn.run(create_app(),
                 host=os.environ.get("NEWSBOT_API_HOST", "127.0.0.1"),
-                port=int(os.environ.get("NEWSBOT_API_PORT", "8765")))
+                port=int(os.environ.get("NEWSBOT_API_PORT", "8765")),
+                timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS)
 
 
 if __name__ == "__main__":
