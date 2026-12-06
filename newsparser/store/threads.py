@@ -42,6 +42,24 @@ def title_if_empty(thread_id: str, title: str) -> None:
                      (title, thread_id))
 
 
+def auto_title(thread_id: str, title: str) -> None:
+    with _connection() as conn:
+        conn.execute("UPDATE threads SET title = ? WHERE id = ? AND renamed = 0",
+                     (title, thread_id))
+
+
+def rename(thread_id: str, title: str) -> bool:
+    with _connection() as conn:
+        cur = conn.execute("UPDATE threads SET title = ?, renamed = 1 WHERE id = ?",
+                           (title, thread_id))
+        return cur.rowcount > 0
+
+
+def delete(thread_id: str) -> None:
+    with _connection() as conn:
+        conn.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
+
+
 def last_message_at(chat_id: str) -> str | None:
     with _connection() as conn:
         row = conn.execute("SELECT MAX(ts) FROM messages WHERE chat_id = ?",
