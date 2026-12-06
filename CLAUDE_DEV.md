@@ -99,7 +99,7 @@ Gotchas that bite, none obvious from the file tree:
   installed by `deploy.sh`): the `service_status` / `restart_service` / `tail_logs` MCP
   tools shell out to `sudo -n newsbot-ops`. The repo copy `deploy/newsbot-ops` is a template —
   editing it does nothing until a human runs `deploy.sh` and approves the diff it shows (that's the security gate).
-  `restart dispatcher` is detached (~5s delay + import guard) so a claude run can trigger it and
+  `restart dispatcher` and `restart api` are detached (~5s delay + import guard) so a claude run can trigger them and
   still deliver its reply.
 - **systemd gives units a minimal PATH** — the dispatcher unit sets `CLAUDE_BIN` (wired by
   deploy.sh) so `runner.py` finds the CLI.

@@ -577,7 +577,7 @@ def kill_job(job_id: int) -> str:
 # cannot escalate: changing the repo copy does nothing until a human runs
 # ./deploy.sh and approves the diff.
 
-_ALLOWED_SERVICES = {"neo4j", "poller", "dispatcher"}
+_ALLOWED_SERVICES = {"neo4j", "poller", "dispatcher", "api"}
 _OPS_BIN = os.environ.get("NEWSBOT_OPS_BIN", "/usr/local/sbin/newsbot-ops")
 
 
@@ -599,7 +599,7 @@ def _run_ops(args: list[str], timeout: int = 30) -> tuple[str | None, str | None
 
 @mcp.tool()
 def service_status() -> str:
-    """List the project's services (poller/dispatcher systemd units + neo4j container)
+    """List the project's services (poller/dispatcher/api systemd units + neo4j container)
     and their state. Use this before restarting anything or when the user asks about
     system health.
     These ops tools shell out to the root-owned newsbot-ops script, which is the
@@ -614,11 +614,12 @@ def service_status() -> str:
 
 @mcp.tool()
 def restart_service(service: str) -> str:
-    """Restart one service (allowed: neo4j, poller, dispatcher).
+    """Restart one service (allowed: neo4j, poller, dispatcher, api).
     Use when the user explicitly asks to restart or reload a service.
-    `dispatcher` restarts are detached with a ~5s delay (an import check runs first),
-    so the current answer still gets delivered — but any running background job's
-    claude subprocess dies with it. Confirm with the user first."""
+    `dispatcher` and `api` restarts are detached with a ~5s delay (an import check runs
+    first), so the current answer still gets delivered — but a `dispatcher` restart kills
+    any running background job's claude subprocess, and an `api` restart drops every
+    desktop-client answer still in flight. Confirm with the user first."""
     if service not in _ALLOWED_SERVICES:
         return f"Service '{service}' not allowed. Allowed: {sorted(_ALLOWED_SERVICES)}."
     out, err = _run_ops(["restart", service], timeout=90)
@@ -629,7 +630,7 @@ def restart_service(service: str) -> str:
 
 @mcp.tool()
 def tail_logs(service: str, n: int = 50) -> str:
-    """Tail the last n log lines of a service (allowed: neo4j, poller, dispatcher).
+    """Tail the last n log lines of a service (allowed: neo4j, poller, dispatcher, api).
     Use when diagnosing a problem the user reports."""
     if service not in _ALLOWED_SERVICES:
         return f"Service '{service}' not allowed. Allowed: {sorted(_ALLOWED_SERVICES)}."
