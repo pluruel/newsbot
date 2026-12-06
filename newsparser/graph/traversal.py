@@ -2,10 +2,12 @@ from newsparser.graph.neo4j_client import get_driver
 
 
 def get_context(entity_name: str, days: int = 7, category: str | None = None) -> list[dict]:
-    """Return 3-hop neighbors updated within last N days. If category is set, only neighbors in that category."""
+    """Return neighbors within 3 hops updated within last N days, nearest first.
+    If category is set, only neighbors in that category."""
     cypher = (
-        "MATCH (e)-[*1..3]-(related) "
+        "MATCH path = (e)-[*1..3]-(related) "
         "WHERE toLower(e.canonical_name) = toLower($name) "
+        "AND toLower(related.canonical_name) <> toLower($name) "
         "AND datetime(related.last_seen) >= datetime() - duration({days: $days}) "
     )
     params: dict = {"name": entity_name, "days": days}
@@ -13,9 +15,11 @@ def get_context(entity_name: str, days: int = 7, category: str | None = None) ->
         cypher += "AND related.category = $category "
         params["category"] = category
     cypher += (
-        "RETURN DISTINCT related.canonical_name AS name, "
-        "  labels(related)[0] AS label, related.mention_count AS mentions "
-        "ORDER BY related.mention_count DESC LIMIT 40"
+        "WITH related.canonical_name AS name, min(length(path)) AS hops, "
+        "  head(collect(labels(related)[0])) AS label, "
+        "  max(related.mention_count) AS mentions "
+        "RETURN name, label, mentions, hops "
+        "ORDER BY hops, mentions DESC LIMIT 40"
     )
     with get_driver().session() as session:
         result = session.run(cypher, **params)
@@ -23,7 +27,8 @@ def get_context(entity_name: str, days: int = 7, category: str | None = None) ->
 
 
 def get_influence_chain(entity_name: str, category: str | None = None) -> list[dict]:
-    """Return influence chain up to 3 hops. If category is set, every hop must match."""
+    """Return distinct influence chains up to 3 hops, shortest then most recent
+    first. If category is set, every hop must match."""
     cypher = (
         "MATCH path = (e)-[:IMPACTS|INFLUENCES*1..3]->(target) "
         "WHERE toLower(e.canonical_name) = toLower($name) "
@@ -33,8 +38,9 @@ def get_influence_chain(entity_name: str, category: str | None = None) -> list[d
         cypher += "AND all(n IN nodes(path) WHERE n.category = $category) "
         params["category"] = category
     cypher += (
-        "RETURN [n IN nodes(path) | n.canonical_name] AS chain, length(path) AS depth "
-        "ORDER BY depth LIMIT 10"
+        "WITH [n IN nodes(path) | n.canonical_name] AS chain, length(path) AS depth, "
+        "  max(last(relationships(path)).last_seen) AS seen "
+        "RETURN chain, depth ORDER BY depth, seen DESC LIMIT 10"
     )
     with get_driver().session() as session:
         result = session.run(cypher, **params)
@@ -64,7 +70,7 @@ def format_context_for_claude(
     """Format graph context as markdown for Claude prompt."""
     lines = [f"## Graph context for: {entity_name}", ""]
     if neighbors:
-        lines.append("### Related entities (3-hop, recent)")
+        lines.append("### Related entities (within 3 hops, nearest first, recent)")
         for n in neighbors:
             lines.append(f"- {n['label']}: {n['name']} (mentions: {n['mentions']})")
     if chains:

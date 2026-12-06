@@ -51,13 +51,18 @@ def _df_to_daily_bars(alias: str, df: pd.DataFrame) -> list[dict]:
     bars: list[dict] = []
     for idx, row in df.iterrows():
         dt = idx.date() if hasattr(idx, "date") else idx
+        # Yahoo emits placeholder rows for weekends and unfinalized sessions.
+        if isinstance(dt, date) and dt.weekday() >= 5:
+            continue
+        if not all(pd.notna(row[c]) and row[c] > 0 for c in ("Open", "High", "Low", "Close")):
+            continue
         bars.append({
             "instrument": alias,
             "date": dt.isoformat() if isinstance(dt, date) else str(dt),
-            "open": round(float(row["Open"]), 4) if pd.notna(row["Open"]) else None,
-            "high": round(float(row["High"]), 4) if pd.notna(row["High"]) else None,
-            "low":  round(float(row["Low"]),  4) if pd.notna(row["Low"])  else None,
-            "close": round(float(row["Close"]), 4) if pd.notna(row["Close"]) else None,
+            "open": round(float(row["Open"]), 4),
+            "high": round(float(row["High"]), 4),
+            "low": round(float(row["Low"]), 4),
+            "close": round(float(row["Close"]), 4),
             "volume": int(row["Volume"]) if pd.notna(row["Volume"]) else 0,
         })
     return bars

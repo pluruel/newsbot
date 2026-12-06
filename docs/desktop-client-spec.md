@@ -89,9 +89,9 @@ Deltas include any text the model writes before a tool call. Clear the streamed 
 |---|---|---|
 | GET | `/reports?category=&n=` | `[{ "category", "slot" }]`, newest first (default 20). `category` is `tech`, `markets` or `weekly`; omitted means all. |
 | GET | `/reports/{category}/{slot}` | `{ "category", "slot", "content" }`. The `## Graph updates` block is stripped. |
-| GET | `/graph/entity/{name}?days=&category=` | `{ "entity", "neighbors": [{ "name", "label", "mentions" }], "chains": [{ "chain", "depth" }] }`. `days` defaults to 7. |
+| GET | `/graph/entity/{name}?days=&category=` | `{ "entity", "neighbors": [{ "name", "label", "mentions", "hops" }], "chains": [{ "chain", "depth" }] }`. Neighbors are within 3 hops, nearest first, then by mentions (max 40). Chains are distinct, shortest then most recent first (max 10). `days` defaults to 7. |
 | GET | `/market?instruments=&start=&end=&freq=` | `{ "SPX": [rows], ... }`. Instruments are comma-separated (SPX, NDX, KOSPI, USDKRW, USDJPY, DXY, VIX, TNX). Dates are `YYYY-MM-DD`. `freq` is `1d` (default; rows carry the market's session `date`), `1h` or `15m` (rows carry a UTC `ts`). |
-| GET | `/articles/search?q=&category=&n=` | `[{ "guid", "title", "url", "source", "category", "published", "preview" }]`, newest first (default 10, max 50). `preview` is the first 600 characters of the body. |
+| GET | `/articles/search?q=&category=&n=` | `[{ "guid", "title", "url", "source", "category", "published", "preview" }]`, newest first (default 10, max 50). `published` is UTC ISO-8601. `preview` is the first 600 characters of the body. |
 
 `market_daily` writes no report file, only bars into the market store, so it has no `/reports` category. Read its data through `/market`.
 

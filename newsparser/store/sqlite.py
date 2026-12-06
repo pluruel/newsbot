@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Generator
+from zoneinfo import ZoneInfo
 
 
 def _db_path() -> str:
@@ -230,7 +231,7 @@ def insert_article(
             """INSERT OR IGNORE INTO pending_articles
                (guid, source, title, url, published, body, fetched_at, category)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (guid, source, title, url, published, body,
+            (guid, source, title, url, normalize_published(published, source), body,
              datetime.now(timezone.utc).isoformat(), category),
         )
 
@@ -241,21 +242,38 @@ def insert_article(
 _OFFSET_COLON_RE = re.compile(r"([+-]\d{2}):(\d{2})\s*$")
 
 
-def article_ts(row: dict) -> datetime:
-    """Best-effort article timestamp. `published` is the raw feed string (ISO
-    or RFC-822 depending on the source); `fetched_at` is always our own ISO."""
-    for key in ("published", "fetched_at"):
-        raw = row.get(key)
-        if not raw:
-            continue
+# Feeds that publish dates without a UTC offset, and the zone they mean.
+_NAIVE_TIMEZONES = {"연합인포맥스": ZoneInfo("Asia/Seoul")}
+
+
+def parse_published(raw: str | None, source: str | None = None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        ts = datetime.fromisoformat(raw)
+    except ValueError:
         try:
-            ts = datetime.fromisoformat(raw)
-        except ValueError:
-            try:
-                ts = parsedate_to_datetime(_OFFSET_COLON_RE.sub(r"\1\2", raw))
-            except (ValueError, TypeError):
-                continue
-        return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+            ts = parsedate_to_datetime(_OFFSET_COLON_RE.sub(r"\1\2", raw))
+        except (ValueError, TypeError):
+            return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=_NAIVE_TIMEZONES.get(source, timezone.utc))
+
+
+def normalize_published(raw: str | None, source: str | None = None) -> str | None:
+    ts = parse_published(raw, source)
+    if ts is None:
+        return raw
+    return ts.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def article_ts(row: dict) -> datetime:
+    """Best-effort article timestamp. `published` is UTC ISO for rows stored
+    after normalization and the raw feed string (ISO or RFC-822) for older
+    ones; `fetched_at` is always our own ISO."""
+    for key in ("published", "fetched_at"):
+        ts = parse_published(row.get(key), row.get("source"))
+        if ts is not None:
+            return ts
     return datetime.now(timezone.utc)
 
 

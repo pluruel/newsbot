@@ -40,6 +40,21 @@ def test_fetch_daily_calls_yfinance_and_converts():
     assert bars[1]["close"] == 2.0
 
 
+def test_fetch_daily_drops_weekend_and_unfinalized_rows():
+    df = _df_daily([
+        {"date": "2026-12-03", "Open": 0.0, "High": 0.0, "Low": 0.0, "Close": 5518.27, "Volume": 0},
+        {"date": "2026-12-04", "Open": 5619.51, "High": 5682.55, "Low": 5226.87, "Close": 5241.55, "Volume": 261700},
+        {"date": "2026-12-05", "Open": 1322.7, "High": 1322.7, "Low": 1322.7, "Close": 1322.7, "Volume": 0},
+        {"date": "2026-12-07", "Open": 5300.0, "High": float("nan"), "Low": 5200.0, "Close": 5250.0, "Volume": 1},
+    ])
+    fake_ticker = MagicMock()
+    fake_ticker.history.return_value = df
+    with patch.object(fetcher.yf, "Ticker", return_value=fake_ticker):
+        bars = fetcher.fetch_daily("KOSPI", date(2026, 12, 3), date(2026, 12, 7))
+
+    assert [b["date"] for b in bars] == ["2026-12-04"]
+
+
 def test_fetch_daily_empty_dataframe_returns_empty_list():
     fake_ticker = MagicMock()
     fake_ticker.history.return_value = pd.DataFrame()

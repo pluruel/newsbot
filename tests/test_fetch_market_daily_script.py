@@ -35,7 +35,7 @@ def test_backfill_when_empty_db_calls_fetch_daily_for_every_alias():
         assert (date.today() - start).days >= 365 * 5 - 1
 
 
-def test_incremental_when_existing_uses_last_date_plus_one():
+def test_incremental_refetches_the_trailing_week():
     store.init_market_db()
     store.upsert_daily([_bar("SPX", "2026-05-08", 5230.0)])
 
@@ -50,7 +50,45 @@ def test_incremental_when_existing_uses_last_date_plus_one():
                side_effect=fake_fetch):
         script.main()
 
-    assert captured["start"] == date(2026, 5, 9)
+    assert captured["start"] == date(2026, 5, 1)
+    assert store.get_daily("SPX", date(2026, 5, 8), date(2026, 5, 8))[0]["close"] == 5230.0
+
+
+def test_refresh_replaces_provisional_and_withdrawn_bars():
+    store.init_market_db()
+    store.upsert_daily([
+        {**_bar("KOSPI", "2026-12-02", 5348.86), "open": 0.0, "high": 0.0, "low": 0.0, "volume": 0},
+        _bar("KOSPI", "2026-12-03", 5518.27),
+        _bar("KOSPI", "2026-12-05", 5241.55),
+        _bar("KOSPI", "2026-11-20", 4869.96),
+        _bar("SPX", "2026-12-03", 7405.98),
+    ])
+    final = [
+        {"instrument": "KOSPI", "date": "2026-12-02", "open": 5383.17, "high": 5461.1,
+         "low": 5307.91, "close": 5348.86, "volume": 288700},
+        _bar("KOSPI", "2026-12-07", 5300.0),
+    ]
+
+    with patch("newsparser.scripts.fetch_market_daily.fetcher.fetch_daily",
+               side_effect=lambda alias, start, end: final if alias == "KOSPI" else []):
+        script.main()
+
+    kospi = store.get_daily("KOSPI", date(2026, 11, 1), date(2026, 12, 31))
+    assert [(r["date"], r["open"]) for r in kospi] == [
+        ("2026-11-20", 4869.96), ("2026-12-02", 5383.17), ("2026-12-07", 5300.0)]
+    assert len(store.get_daily("SPX", date(2026, 12, 3), date(2026, 12, 3))) == 1
+
+
+def test_since_overrides_the_refresh_window():
+    store.init_market_db()
+    store.upsert_daily([_bar("SPX", "2026-12-04", 7297.07)])
+    starts = set()
+
+    with patch("newsparser.scripts.fetch_market_daily.fetcher.fetch_daily",
+               side_effect=lambda alias, start, end: starts.add(start) or []):
+        script.main(since=date(2026, 5, 1))
+
+    assert starts == {date(2026, 5, 1)}
 
 
 def test_one_alias_failure_doesnt_stop_others():

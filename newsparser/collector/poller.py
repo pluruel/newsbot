@@ -95,7 +95,8 @@ def poll_source(source: Source) -> list[dict]:
 
         title = getattr(entry, "title", "")
         url = getattr(entry, "link", "")
-        published = getattr(entry, "published", datetime.now(timezone.utc).isoformat())
+        published = (getattr(entry, "published", None) or getattr(entry, "updated", None)
+                     or datetime.now(timezone.utc).isoformat())
         summary = getattr(entry, "summary", "")
 
         if source.paywall:

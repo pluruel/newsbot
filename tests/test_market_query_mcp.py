@@ -54,3 +54,20 @@ def test_market_query_hourly_uses_intraday_table():
     from newsparser.mcp_server import market_query
     out = _call(market_query, instruments=["SPX"], start="2026-05-09", end="2026-05-09", freq="1h")
     assert "5230.5" in out or "5,230.5" in out
+
+
+def test_market_query_15m_reads_only_the_15m_series():
+    def bar(hour, minute, close):
+        return {"instrument": "SPX", "ts": datetime(2026, 5, 9, hour, minute, tzinfo=timezone.utc).isoformat(),
+                "open": close, "high": close, "low": close, "close": close, "volume": 1}
+
+    store.upsert_intraday([bar(3, 0, 5111.5), bar(3, 15, 5222.5)], interval="15m")
+    store.upsert_intraday([bar(3, 0, 5999.5)], interval="1h")
+    from newsparser.mcp_server import market_query
+
+    out = _call(market_query, instruments=["SPX"], start="2026-05-09", end="2026-05-09", freq="15m")
+
+    assert "## SPX (15m)" in out
+    assert "5111.5" in out and "5222.5" in out and "5999.5" not in out
+    assert "unsupported freq" in _call(
+        market_query, instruments=["SPX"], start="2026-05-09", end="2026-05-09", freq="5m")

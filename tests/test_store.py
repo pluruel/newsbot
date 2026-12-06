@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from newsparser.scripts import normalize_published
 from newsparser.store.sqlite import (
     init_db, is_seen, mark_seen, insert_article, get_unprocessed,
     mark_processed, record_alert, get_alerted_guids, get_unclassified, update_category,
@@ -129,17 +130,67 @@ def test_get_unprocessed_filters_by_category():
     assert markets[0]["guid"] == "g2"
 
 
-def test_get_unprocessed_orders_mixed_date_formats_chronologically():
-    """`published` is stored raw, so ISO and RFC-822 sources coexist. A string
-    sort groups by format (digits before weekday names), starving RFC-822
-    sources behind the entire ISO backlog — order must follow the parsed date."""
-    insert_article("iso-late", "연합인포맥스", "T1", "u1", "2026-07-05 11:58:29", "b")
-    insert_article("rfc-early", "Bloomberg Markets", "T2", "u2",
-                   "Sun, 05 Jul 2026 10:17:44 GMT", "b")
-    insert_article("rfc-kst", "매일경제", "T3", "u3", "Sun, 05 Jul 2026 18:02:01 +09:00", "b")
-    insert_article("iso-early", "Yahoo Finance", "T4", "u4", "2026-07-05T08:00:00Z", "b")
-    rows = get_unprocessed()
-    assert [r["guid"] for r in rows] == ["iso-early", "rfc-kst", "rfc-early", "iso-late"]
+def _store_raw_published(guid, source, published):
+    insert_article(guid, source, "T", "u", None, "b")
+    with _connection() as conn:
+        conn.execute("UPDATE pending_articles SET published = ? WHERE guid = ?", (published, guid))
+
+
+def _published():
+    with _connection() as conn:
+        return {r["guid"]: r["published"]
+                for r in conn.execute("SELECT guid, published FROM pending_articles")}
+
+
+def test_insert_article_stores_published_as_utc_iso():
+    insert_article("naive-kst", "연합인포맥스", "T", "u", "2026-07-05 11:58:29", "b")
+    insert_article("rfc-gmt", "Bloomberg Markets", "T", "u", "Sun, 05 Jul 2026 10:17:44 GMT", "b")
+    insert_article("rfc-kst", "매일경제", "T", "u", "Sun, 05 Jul 2026 18:02:01 +09:00", "b")
+    insert_article("iso-utc", "Yahoo Finance", "T", "u", "2026-07-05T08:00:00Z", "b")
+    insert_article("naive-other", "Reuters", "T", "u", "2026-07-05 11:58:29", "b")
+    insert_article("garbage", "Reuters", "T", "u", "yesterday", "b")
+    insert_article("missing", "Reuters", "T", "u", None, "b")
+
+    assert _published() == {
+        "naive-kst": "2026-07-05T02:58:29+00:00",
+        "rfc-gmt": "2026-07-05T10:17:44+00:00",
+        "rfc-kst": "2026-07-05T09:02:01+00:00",
+        "iso-utc": "2026-07-05T08:00:00+00:00",
+        "naive-other": "2026-07-05T11:58:29+00:00",
+        "garbage": "yesterday",
+        "missing": None,
+    }
+
+
+def test_get_unprocessed_orders_raw_mixed_date_formats_chronologically():
+    _store_raw_published("naive-kst", "연합인포맥스", "2026-07-05 11:58:29")
+    _store_raw_published("rfc-gmt", "Bloomberg Markets", "Sun, 05 Jul 2026 10:17:44 GMT")
+    _store_raw_published("rfc-kst", "매일경제", "Sun, 05 Jul 2026 18:02:01 +09:00")
+    _store_raw_published("iso-utc", "Yahoo Finance", "2026-07-05T08:00:00Z")
+
+    assert [r["guid"] for r in get_unprocessed()] == ["naive-kst", "iso-utc", "rfc-kst", "rfc-gmt"]
+
+
+def test_normalize_published_script_rewrites_raw_rows_only_with_apply(capsys):
+    _store_raw_published("naive-kst", "연합인포맥스", "2026-07-05 11:58:29")
+    _store_raw_published("rfc-kst", "매일경제", "Sun, 05 Jul 2026 18:02:01 +09:00")
+    _store_raw_published("garbage", "Reuters", "yesterday")
+    insert_article("already", "Reuters", "T", "u", "2026-07-05T08:00:00Z", "b")
+    raw = _published()
+
+    normalize_published.main(apply=False)
+    assert _published() == raw
+    assert "2 would be rewritten" in capsys.readouterr().out
+
+    normalize_published.main(apply=True)
+    assert _published() == {
+        "naive-kst": "2026-07-05T02:58:29+00:00",
+        "rfc-kst": "2026-07-05T09:02:01+00:00",
+        "garbage": "yesterday",
+        "already": "2026-07-05T08:00:00+00:00",
+    }
+    assert "2 rewritten" in capsys.readouterr().out
+    assert [r["guid"] for r in get_unprocessed()][:3] == ["naive-kst", "already", "rfc-kst"]
 
 
 def test_get_unprocessed_no_filter_returns_all():

@@ -3,21 +3,30 @@ from unittest.mock import MagicMock, patch
 from newsparser.graph import traversal
 
 
-def _queries(call):
+def _query(call):
     driver = MagicMock()
     session = driver.session.return_value.__enter__.return_value
     session.run.return_value = []
     with patch.object(traversal, "get_driver", return_value=driver):
         call()
-    return [(c.args[0], c.kwargs) for c in session.run.call_args_list]
+    (cypher,), params = session.run.call_args
+    return cypher, params
 
 
-def test_entity_is_matched_case_insensitively():
-    calls = _queries(lambda: traversal.get_context("nvidia", 7, category="tech"))
-    calls += _queries(lambda: traversal.get_influence_chain("nvidia", category="tech"))
+def test_neighbors_are_ranked_by_distance_from_the_entity_itself():
+    cypher, params = _query(lambda: traversal.get_context("nvidia", 7, category="tech"))
 
-    for cypher, params in calls:
-        assert "toLower(e.canonical_name) = toLower($name)" in cypher
-        assert "canonical_name: $name" not in cypher
-        assert cypher.count("WHERE ") == 1 + cypher.count("WHERE n.category")
-        assert params["name"] == "nvidia" and params["category"] == "tech"
+    assert "toLower(e.canonical_name) = toLower($name)" in cypher
+    assert "toLower(related.canonical_name) <> toLower($name)" in cypher
+    assert "min(length(path)) AS hops" in cypher
+    assert "ORDER BY hops, mentions DESC LIMIT 40" in cypher
+    assert params == {"name": "nvidia", "days": 7, "category": "tech"}
+
+
+def test_influence_chains_are_distinct_and_matched_case_insensitively():
+    cypher, params = _query(lambda: traversal.get_influence_chain("nvidia", category="tech"))
+
+    assert "toLower(e.canonical_name) = toLower($name)" in cypher
+    assert "WITH [n IN nodes(path) | n.canonical_name] AS chain, length(path) AS depth" in cypher
+    assert cypher.index("AND all(n IN nodes(path)") < cypher.index("WITH [n IN nodes(path)")
+    assert params == {"name": "nvidia", "category": "tech"}
