@@ -312,6 +312,17 @@ def test_context_tokens_come_from_the_last_assistant_message_not_the_run_total(
     assert runner.run_claude_turn("query").context_tokens == 20 + 3000 + 700
 
 
+def test_cache_ttl_follows_the_reported_cache_writes(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _SESSION_BODY)
+    assert runner.run_claude_turn("query").cache_ttl_seconds == 300
+
+    _fake_claude(tmp_path, monkeypatch, _SESSION_BODY.replace(
+        '"cache_creation_input_tokens": 500,',
+        '"cache_creation_input_tokens": 500, '
+        '"cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 500},'))
+    assert runner.run_claude_turn("query").cache_ttl_seconds == 3600
+
+
 def test_run_claude_turn_resumes_like_run_claude(tmp_path, monkeypatch):
     _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
     argv = _argv_of(runner.run_claude_turn("query", resume="sess-1").text)

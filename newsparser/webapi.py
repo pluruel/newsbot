@@ -95,7 +95,8 @@ def health(request: Request) -> JSONResponse:
 def list_threads(request: Request) -> JSONResponse:
     items = [
         {"id": t["id"], "title": t["title"], "source": "app",
-         "last_message_at": t["last_message_at"] or t["created_at"]}
+         "last_message_at": t["last_message_at"] or t["created_at"],
+         "context_tokens": t["context_tokens"], "cache_expires_at": t["cache_expires_at"]}
         for t in threads.list_all()
     ]
     telegram_chat = os.environ.get("ALLOWED_CHAT_ID")

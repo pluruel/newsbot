@@ -316,6 +316,7 @@ def _answer(
     sessions.record_turn(
         turn.session_id, chat_id,
         context_tokens=turn.context_tokens,
+        cache_ttl_seconds=turn.cache_ttl_seconds,
         title=query[:_TITLE_CHARS],
         thread_id=thread_id,
         parent_id=parent["id"] if parent else None,

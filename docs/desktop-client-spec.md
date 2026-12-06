@@ -49,7 +49,7 @@ All bodies are JSON. Errors are `{ "error": "..." }` with 400 (bad input), 403 (
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/threads` | List threads, newest activity first: `id`, `title`, `source` (`app` / `telegram`), `last_message_at`. |
+| GET | `/threads` | List threads, newest activity first: `id`, `title`, `source` (`app` / `telegram`), `last_message_at`. App threads also carry `context_tokens` and `cache_expires_at` (UTC) of the Claude session behind them, both `null` before the first answer. |
 | POST | `/threads` | Create an app thread. Optional body `{ "title": "..." }`; without one, the first question becomes the title. Returns 201 `{ "id": "..." }`. |
 | PATCH | `/threads/{id}` | Rename an app thread. Body: `{ "title": "..." }` (cut to 80 chars). Returns `{ "id", "title" }`. 400 without a title. |
 | DELETE | `/threads/{id}` | Delete an app thread with its messages; its sessions are closed. Returns `{}`. 409 while an answer for this thread is in flight. |
