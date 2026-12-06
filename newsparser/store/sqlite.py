@@ -457,17 +457,21 @@ def search_articles(
     if not keyword.strip():
         return []
     pattern = f"%{keyword.strip()}%"
-    sql = (
-        "SELECT guid, source, title, url, published, body, fetched_at, category "
-        "FROM pending_articles "
-        "WHERE (title LIKE ? OR body LIKE ?)"
-    )
+    sql = ("SELECT guid, published, fetched_at FROM pending_articles "
+           "WHERE (title LIKE ? OR body LIKE ?)")
     params: list = [pattern, pattern]
     if category is not None:
         sql += " AND category = ?"
         params.append(category)
-    sql += " ORDER BY COALESCE(published, fetched_at) DESC LIMIT ?"
-    params.append(limit)
     with _connection() as conn:
-        rows = conn.execute(sql, params).fetchall()
-        return [dict(r) for r in rows]
+        hits = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        # `published` mixes ISO and RFC-822 strings, so SQL cannot order it.
+        hits.sort(key=article_ts, reverse=True)
+        guids = [h["guid"] for h in hits[:limit]]
+        rows = conn.execute(
+            "SELECT guid, source, title, url, published, body, fetched_at, category "
+            f"FROM pending_articles WHERE guid IN ({','.join('?' * len(guids))})",
+            guids,
+        ).fetchall()
+    by_guid = {r["guid"]: dict(r) for r in rows}
+    return [by_guid[g] for g in guids]

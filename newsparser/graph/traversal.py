@@ -4,8 +4,9 @@ from newsparser.graph.neo4j_client import get_driver
 def get_context(entity_name: str, days: int = 7, category: str | None = None) -> list[dict]:
     """Return 3-hop neighbors updated within last N days. If category is set, only neighbors in that category."""
     cypher = (
-        "MATCH (e {canonical_name: $name})-[*1..3]-(related) "
-        "WHERE datetime(related.last_seen) >= datetime() - duration({days: $days}) "
+        "MATCH (e)-[*1..3]-(related) "
+        "WHERE toLower(e.canonical_name) = toLower($name) "
+        "AND datetime(related.last_seen) >= datetime() - duration({days: $days}) "
     )
     params: dict = {"name": entity_name, "days": days}
     if category is not None:
@@ -24,12 +25,12 @@ def get_context(entity_name: str, days: int = 7, category: str | None = None) ->
 def get_influence_chain(entity_name: str, category: str | None = None) -> list[dict]:
     """Return influence chain up to 3 hops. If category is set, every hop must match."""
     cypher = (
-        "MATCH path = (e {canonical_name: $name})"
-        "-[:IMPACTS|INFLUENCES*1..3]->(target) "
+        "MATCH path = (e)-[:IMPACTS|INFLUENCES*1..3]->(target) "
+        "WHERE toLower(e.canonical_name) = toLower($name) "
     )
     params: dict = {"name": entity_name}
     if category is not None:
-        cypher += "WHERE all(n IN nodes(path) WHERE n.category = $category) "
+        cypher += "AND all(n IN nodes(path) WHERE n.category = $category) "
         params["category"] = category
     cypher += (
         "RETURN [n IN nodes(path) | n.canonical_name] AS chain, length(path) AS depth "
