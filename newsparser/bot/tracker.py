@@ -25,6 +25,8 @@ _TITLE_CHARS = 80
 _SEED_PAIRS = 2
 _ROUTER_MAX_TOKENS = 8
 _SUMMARY_MAX_TOKENS = 600
+_THREAD_TITLE_MAX_TOKENS = 64
+_THREAD_TITLE_QUERY_CHARS = 500
 _SESSION_LOCKS: dict[str, threading.Lock] = {}
 
 _KST = ZoneInfo("Asia/Seoul")
@@ -187,6 +189,22 @@ def _handoff(parent: dict) -> str:
         + (f"\n\n이전 세션 요약:\n{summary}" if summary else "")
         + "\n\n이전 세션의 마지막 대화:\n" + "\n\n".join(exchanges[-_SEED_PAIRS:])
     )
+
+
+def thread_title(previous: str, query: str) -> str:
+    try:
+        reply = ask_haiku(
+            f"이전 제목: {previous or '없음'}\n최신 질문: {query[:_THREAD_TITLE_QUERY_CHARS]}",
+            "대화 목록에 표시할 스레드 제목을 쓴다. 최신 질문이 무엇을 묻는지 한국어 한 줄, "
+            "30자 이내로 요약한다. 최신 질문만으로 주제가 드러나지 않는 후속 질문이면 이전 제목의 "
+            "주제를 이어서 쓴다. 제목만 출력하고 따옴표, 마침표, 마크다운은 쓰지 않는다.",
+            _THREAD_TITLE_MAX_TOKENS,
+            timeout=15,
+            usage_tag="thread_title",
+        )
+    except Exception:
+        return ""
+    return " ".join(reply.split())[:_TITLE_CHARS]
 
 
 def _pick_session(

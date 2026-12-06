@@ -163,10 +163,15 @@ def init_conv_db() -> None:
             CREATE TABLE IF NOT EXISTS threads (
                 id         TEXT PRIMARY KEY,
                 title      TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                renamed    INTEGER NOT NULL DEFAULT 0
             );
             """
         )
+        try:
+            conn.execute("ALTER TABLE threads ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
         conn.commit()
     finally:
         conn.close()

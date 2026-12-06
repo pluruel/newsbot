@@ -18,7 +18,7 @@ Context for working on this codebase with Claude Code.
     docstring and `CLAUDE.md`'s MCP list — so adding/renaming a call site means updating
     both, or they drift silently (`classify_article` was missed once already). Current
     tags: triage, classify_article, classify_query, market_headlines, graph_resolver,
-    session_router, session_summary. Note `classify_article` has no pipeline callers anymore
+    session_router, session_summary, thread_title. Note `classify_article` has no pipeline callers anymore
     (`triage.triage_article` replaced it in `run_cycle`); it stays as a tested utility.
   - **Article triage is `newsparser/triage.py`**: the bucket axis is fixed in code; weights
     are runtime state at `workspace/me/triage_weights_{category}.json`, written weekly by
