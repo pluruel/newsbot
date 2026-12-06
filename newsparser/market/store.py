@@ -131,20 +131,33 @@ def init_market_db() -> None:
         """)
 
 
+_UPSERT_DAILY = """INSERT INTO market_daily
+    (instrument, date, open, high, low, close, volume)
+    VALUES (:instrument, :date, :open, :high, :low, :close, :volume)
+    ON CONFLICT(instrument, date) DO UPDATE SET
+        open=excluded.open, high=excluded.high, low=excluded.low,
+        close=excluded.close, volume=excluded.volume"""
+
+
 def upsert_daily(rows: Iterable[dict]) -> int:
     rows = list(rows)
     if not rows:
         return 0
     with _connection() as conn:
-        conn.executemany(
-            """INSERT INTO market_daily
-               (instrument, date, open, high, low, close, volume)
-               VALUES (:instrument, :date, :open, :high, :low, :close, :volume)
-               ON CONFLICT(instrument, date) DO UPDATE SET
-                   open=excluded.open, high=excluded.high, low=excluded.low,
-                   close=excluded.close, volume=excluded.volume""",
-            rows,
+        conn.executemany(_UPSERT_DAILY, rows)
+    return len(rows)
+
+
+def replace_daily(alias: str, rows: list[dict]) -> int:
+    if not rows:
+        return 0
+    dates = [r["date"] for r in rows]
+    with _connection() as conn:
+        conn.execute(
+            "DELETE FROM market_daily WHERE instrument=? AND date BETWEEN ? AND ?",
+            (alias, min(dates), max(dates)),
         )
+        conn.executemany(_UPSERT_DAILY, rows)
     return len(rows)
 
 
