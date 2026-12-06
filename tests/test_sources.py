@@ -281,3 +281,30 @@ def test_poll_source_scrapes_html_index_instead_of_parsing_a_feed():
     assert args[0] == "https://www.anthropic.com/news/roadshow-launch"  # guid = post URL
     assert args[3] == "https://www.anthropic.com/news/roadshow-launch"  # url
     assert mock_insert.call_args.kwargs["category"] == "tech"
+
+
+def test_poll_source_uses_updated_when_an_atom_entry_has_no_published():
+    from unittest.mock import patch
+    from newsparser.collector.poller import poll_source
+
+    atom = b"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:example.com,2026:release/1</id>
+    <link href="https://example.com/releases/1"/>
+    <title>v1</title>
+    <updated>2026-12-04T19:25:32Z</updated>
+  </entry>
+</feed>"""
+    src = Source(name="Claude Code Releases", rss_url="https://example.com/releases.atom",
+                 tier="international", paywall=True, category="tech")
+
+    with patch("newsparser.collector.poller._fetch_feed", return_value=atom), \
+         patch("newsparser.collector.poller._is_stale", return_value=False), \
+         patch("newsparser.collector.poller.is_seen", return_value=False), \
+         patch("newsparser.collector.poller.mark_seen"), \
+         patch("newsparser.collector.poller.record_feed_ok"), \
+         patch("newsparser.collector.poller.insert_article") as mock_insert:
+        poll_source(src)
+
+    assert mock_insert.call_args.args[4] == "2026-12-04T19:25:32Z"

@@ -133,7 +133,7 @@ def test_each_tool_declares_its_own_timestamp_timezone():
         return tool.__doc__ or tool.fn.__doc__
 
     market = doc(mcp.market_query)
-    assert 'freq="1h" `ts` is UTC' in market
+    assert 'freq="15m"/"1h" `ts` is UTC' in market
     assert "not a KST calendar date" in market
 
     assert "already KST" in doc(mcp.read_cycle_reports)

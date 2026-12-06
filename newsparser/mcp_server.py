@@ -346,8 +346,12 @@ def market_query(
     Dates must be absolute (YYYY-MM-DD). The caller is expected to resolve
     relative expressions ("최근 30일") against the current date before invoking.
 
+    freq is "1d", "15m" or "1h". For intraday moves use "15m": it is the
+    continuous series, so keep the range to a few days. "1h" holds bars only
+    around past cycle slots and is empty for most ranges.
+
     Row timestamps are not KST:
-    - freq="1h" `ts` is UTC — add 9 hours when quoting it as KST.
+    - freq="15m"/"1h" `ts` is UTC — add 9 hours when quoting it as KST.
     - freq="1d" `date` is that market's session date, not a KST calendar date
       (SPX/NDX/VIX/TNX run on the US session). Quote the session date as-is;
       do not shift it.
@@ -363,10 +367,10 @@ def market_query(
         if freq == "1d":
             rows = _market_store.get_daily(alias, start_d, end_d)
             ts_key = "date"
-        elif freq == "1h":
+        elif freq in ("1h", "15m"):
             start_dt = _datetime.combine(start_d, _time.min, tzinfo=_tz.utc)
             end_dt = _datetime.combine(end_d, _time.max, tzinfo=_tz.utc)
-            rows = _market_store.get_intraday(alias, start_dt, end_dt)
+            rows = _market_store.get_intraday(alias, start_dt, end_dt, interval=freq)
             ts_key = "ts"
         else:
             out.append(f"## {alias}\n\nunsupported freq: {freq}\n")
@@ -389,7 +393,7 @@ _ARTICLE_BODY_PREVIEW = 600
 @mcp.tool()
 def search_articles(keyword: str, category: str | None = None, n: int = 5) -> str:
     """Search ingested articles by keyword (case-insensitive LIKE over title and body).
-    Returns up to n matches, newest first, with title/url/published/category and a
+    Returns up to n matches, newest first, with title/url/published (UTC)/category and a
     truncated body preview. category='tech' or 'markets' restricts; None or 'both'
     searches all categories.
     Use this when the user references a specific story and wants the source article,
