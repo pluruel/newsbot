@@ -18,6 +18,7 @@ def test_neighbors_are_ranked_by_distance_from_the_entity_itself():
 
     assert "toLower(e.canonical_name) = toLower($name)" in cypher
     assert "toLower(related.canonical_name) <> toLower($name)" in cypher
+    assert "(e)-[*1..2]-(related)" in cypher
     assert "min(length(path)) AS hops" in cypher
     assert "ORDER BY hops, mentions DESC LIMIT 40" in cypher
     assert params == {"name": "nvidia", "days": 7, "category": "tech"}

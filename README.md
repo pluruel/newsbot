@@ -178,7 +178,7 @@ Recurring events (visits, summits, negotiations) use `YYYY-MM` canonical names b
 ```
 Telegram message
     └─ tracker → Claude (sonnet) + MCP
-                     ├─ graph_query          3-hop knowledge graph lookup
+                     ├─ graph_query          2-hop knowledge graph lookup
                      ├─ read_cycle_reports   recent cycle reports
                      ├─ get_interest_weights configured vs estimated comparison
                      ├─ read/write_interests update interest profile

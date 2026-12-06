@@ -2,10 +2,10 @@ from newsparser.graph.neo4j_client import get_driver
 
 
 def get_context(entity_name: str, days: int = 7, category: str | None = None) -> list[dict]:
-    """Return neighbors within 3 hops updated within last N days, nearest first.
+    """Return neighbors within 2 hops updated within last N days, nearest first.
     If category is set, only neighbors in that category."""
     cypher = (
-        "MATCH path = (e)-[*1..3]-(related) "
+        "MATCH path = (e)-[*1..2]-(related) "
         "WHERE toLower(e.canonical_name) = toLower($name) "
         "AND toLower(related.canonical_name) <> toLower($name) "
         "AND datetime(related.last_seen) >= datetime() - duration({days: $days}) "
@@ -70,7 +70,7 @@ def format_context_for_claude(
     """Format graph context as markdown for Claude prompt."""
     lines = [f"## Graph context for: {entity_name}", ""]
     if neighbors:
-        lines.append("### Related entities (within 3 hops, nearest first, recent)")
+        lines.append("### Related entities (within 2 hops, nearest first, recent)")
         for n in neighbors:
             lines.append(f"- {n['label']}: {n['name']} (mentions: {n['mentions']})")
     if chains:
