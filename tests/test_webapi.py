@@ -1,5 +1,6 @@
 import json
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -68,7 +69,8 @@ def _text_delta(text, parent=None):
 def _claude(fake):
     with patch.object(tracker, "classify_query", return_value="both"), \
          patch.object(tracker, "_project_exchange_bg"), \
-         patch.object(tracker, "ask_haiku", return_value="0"), \
+         patch.object(tracker, "ask_haiku", side_effect=lambda *a, **kw: (
+             f"제목: {a[0].splitlines()[-1]}" if kw.get("usage_tag") == "thread_title" else "0")), \
          patch.object(tracker, "run_claude_turn", side_effect=fake) as claude:
         yield claude
 
@@ -90,7 +92,8 @@ def test_create_and_list_threads_with_the_telegram_chat(client):
 
     assert [t["source"] for t in listed] == ["app", "telegram"]
     assert listed[0] == {"id": created.json()["id"], "title": "FOMC", "source": "app",
-                         "last_message_at": listed[0]["last_message_at"]}
+                         "last_message_at": listed[0]["last_message_at"],
+                         "context_tokens": None, "cache_expires_at": None}
     assert listed[1]["id"] == "telegram"
     assert listed[1]["last_message_at"] == "2026-12-01T00:00:00+00:00"
 
@@ -153,7 +156,7 @@ def test_answer_streams_tool_delta_and_final_then_is_stored(client, workspace):
     assert messages[1]["id"] == final["message_id"]
     assert messages[1]["refs"] == final["refs"]
     assert sessions.for_thread(thread_id)["id"] == "s1"
-    assert threads.get(thread_id)["title"] == "엔비디아 어때?"
+    assert threads.get(thread_id)["title"] == "제목: 최신 질문: 엔비디아 어때?"
 
 
 def test_clock_time_at_a_slot_hour_is_not_a_report_ref(workspace):
@@ -182,6 +185,107 @@ def test_follow_up_resumes_the_threads_session(client):
     assert claude.call_args_list[1].args[0].count(f"chat_id는 app:{thread_id}") == 1
 
 
+def test_title_follows_the_latest_question(client):
+    thread_id = client.post("/threads", json={"title": "FOMC"}).json()["id"]
+
+    def fake(prompt, **kw):
+        return runner.ClaudeTurn(text="답", session_id="s1", context_tokens=10)
+
+    with _claude(fake), patch.object(tracker, "ask_haiku", return_value=" 점도표\n전망 ") as haiku:
+        _ask(client, thread_id, "그럼 점도표는?")
+
+    assert haiku.call_args.args[0] == "이전 제목: FOMC\n최신 질문: 그럼 점도표는?"
+    assert haiku.call_args.kwargs["usage_tag"] == "thread_title"
+    assert threads.get(thread_id)["title"] == "점도표 전망"
+
+
+def test_thread_list_carries_the_sessions_tokens_and_cache_expiry(client):
+    thread_id = client.post("/threads").json()["id"]
+
+    def fake(prompt, **kw):
+        return runner.ClaudeTurn(text="답", session_id="s1", context_tokens=18420,
+                                 cache_ttl_seconds=3600)
+
+    with _claude(fake):
+        _ask(client, thread_id, "질문")
+
+    listed = client.get("/threads").json()[0]
+    session = sessions.for_thread(thread_id)
+    assert listed["context_tokens"] == 18420
+    assert listed["cache_expires_at"] == session["cache_expires_at"]
+    assert (datetime.fromisoformat(session["cache_expires_at"])
+            - datetime.fromisoformat(session["last_used_at"])) == timedelta(hours=1)
+
+
+def test_title_survives_a_haiku_failure(client):
+    thread_id = client.post("/threads", json={"title": "FOMC"}).json()["id"]
+
+    def fake(prompt, **kw):
+        return runner.ClaudeTurn(text="답", session_id="s1", context_tokens=10)
+
+    with _claude(fake), patch.object(tracker, "ask_haiku", side_effect=runner.ClaudeError("down")):
+        events = _ask(client, thread_id, "그럼 점도표는?")
+
+    assert events[-1][0] == "final"
+    assert threads.get(thread_id)["title"] == "FOMC"
+
+
+def test_renamed_thread_keeps_its_name(client):
+    thread_id = client.post("/threads").json()["id"]
+
+    def fake(prompt, **kw):
+        return runner.ClaudeTurn(text="답", session_id="s1", context_tokens=10)
+
+    renamed = client.patch(f"/threads/{thread_id}", json={"title": "  내 이름  "})
+    with _claude(fake) as claude, patch.object(tracker, "ask_haiku") as haiku:
+        _ask(client, thread_id, "질문")
+
+    assert renamed.json() == {"id": thread_id, "title": "내 이름"}
+    claude.assert_called_once()
+    haiku.assert_not_called()
+    assert client.get("/threads").json()[0]["title"] == "내 이름"
+
+
+def test_rename_rejects_bad_input(client):
+    thread_id = client.post("/threads").json()["id"]
+    assert client.patch(f"/threads/{thread_id}", json={"title": " "}).status_code == 400
+    assert client.patch("/threads/nope", json={"title": "x"}).status_code == 404
+    assert client.patch("/threads/telegram", json={"title": "x"}).status_code == 403
+
+
+def test_delete_removes_the_thread_and_its_messages(client):
+    thread_id = client.post("/threads").json()["id"]
+    kept = client.post("/threads").json()["id"]
+
+    session_ids = iter(["s1", "s2"])
+
+    def fake(prompt, **kw):
+        return runner.ClaudeTurn(text="답", session_id=next(session_ids), context_tokens=10)
+
+    with _claude(fake):
+        _ask(client, thread_id, "지울 질문")
+        _ask(client, kept, "남길 질문")
+    with patch.object(webapi, "delete_chat") as graph:
+        deleted = client.delete(f"/threads/{thread_id}")
+
+    assert deleted.json() == {}
+    graph.assert_called_once_with(f"app:{thread_id}")
+    assert [t["id"] for t in client.get("/threads").json() if t["source"] == "app"] == [kept]
+    assert client.get(f"/threads/{thread_id}/messages").status_code == 404
+    assert conv.get_recent_messages(f"app:{thread_id}", 10, kinds=None) == []
+    assert sessions.for_thread(thread_id) is None
+    assert len(client.get(f"/threads/{kept}/messages").json()) == 2
+
+
+def test_delete_rejects_bad_input(client):
+    thread_id = client.post("/threads").json()["id"]
+    webapi._RUNS[thread_id] = webapi._Run(tag=1)
+    assert client.delete(f"/threads/{thread_id}").status_code == 409
+    assert client.delete("/threads/nope").status_code == 404
+    assert client.delete("/threads/telegram").status_code == 403
+    assert threads.get(thread_id) is not None
+
+
 def test_threads_keep_separate_histories(client):
     first = client.post("/threads").json()["id"]
     second = client.post("/threads").json()["id"]
@@ -206,6 +310,7 @@ def test_failed_run_streams_error_and_stores_nothing(client):
 
     assert events == [("error", {"message": "claude exited 1"})]
     assert client.get(f"/threads/{thread_id}/messages").json() == []
+    assert threads.get(thread_id)["title"] == "질문"
     assert webapi._RUNS == {}
 
 

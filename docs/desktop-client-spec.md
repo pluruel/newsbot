@@ -49,13 +49,17 @@ All bodies are JSON. Errors are `{ "error": "..." }` with 400 (bad input), 403 (
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/threads` | List threads, newest activity first: `id`, `title`, `source` (`app` / `telegram`), `last_message_at`. |
+| GET | `/threads` | List threads, newest activity first: `id`, `title`, `source` (`app` / `telegram`), `last_message_at`. App threads also carry `context_tokens` and `cache_expires_at` (UTC) of the Claude session behind them, both `null` before the first answer. |
 | POST | `/threads` | Create an app thread. Optional body `{ "title": "..." }`; without one, the first question becomes the title. Returns 201 `{ "id": "..." }`. |
+| PATCH | `/threads/{id}` | Rename an app thread. Body: `{ "title": "..." }` (cut to 80 chars). Returns `{ "id", "title" }`. 400 without a title. |
+| DELETE | `/threads/{id}` | Delete an app thread with its messages; its sessions are closed. Returns `{}`. 409 while an answer for this thread is in flight. |
 | GET | `/threads/{id}/messages?n=` | Latest `n` messages (default 500), oldest first: `id`, `role`, `content`, `ts`, `kind`, `refs`. |
 | POST | `/threads/{id}/messages` | Send a question. Body: `{ "text": "..." }`. Response is an SSE stream (below). 409 while an answer for this thread is in flight. |
 | POST | `/threads/{id}/cancel` | Cancel the in-flight answer. 202, or 404 when nothing is running. |
 
 A thread is the client's only handle on a conversation. The server decides which Claude session backs it and may rotate sessions behind one thread. The client never sees or sends a Claude session id.
+
+After every stored answer the server replaces the title with a one-line Haiku summary of the latest question, before `final` is sent. A thread renamed with `PATCH` keeps its name; auto-titling stops for it.
 
 The Telegram chat is one read-only thread with id `telegram` (posting to it returns 403). `kind` is `chat` for normal turns and `admin` for workspace edits; the client may hide `admin`.
 

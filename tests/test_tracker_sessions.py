@@ -207,6 +207,7 @@ def test_haiku_usage_doc_lists_the_session_tags():
     doc = haiku_usage.__doc__ or haiku_usage.fn.__doc__
     assert "session_router" in doc
     assert "session_summary" in doc
+    assert "thread_title" in doc
     assert "tracker_depth" not in doc
 
 

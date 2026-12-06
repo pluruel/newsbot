@@ -36,6 +36,7 @@ class ClaudeTurn:
     text: str
     session_id: str | None
     context_tokens: int
+    cache_ttl_seconds: int = 300
 
 
 _SESSION_MISSING = "No conversation found with session ID"
@@ -289,6 +290,7 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str,
 
     result_event: dict | None = None
     context_tokens = 0
+    cache_ttl_seconds = 300
     # Non-JSON stdout lines are diagnostics (tracebacks, partial output) — keep a
     # tail so a nonzero exit with an empty stderr still surfaces a clue.
     stdout_tail: deque[str] = deque(maxlen=20)
@@ -314,6 +316,8 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str,
                 usage = (event.get("message") or {}).get("usage")
                 if usage:
                     context_tokens = sum(usage.get(key) or 0 for key in _CONTEXT_USAGE_KEYS)
+                    if (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens"):
+                        cache_ttl_seconds = 3600
         proc.wait()
         drain.join(timeout=5)
     finally:
@@ -340,7 +344,7 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str,
             f"claude result error ({result_event.get('subtype')}): "
             f"{str(result_event.get('result', ''))[:300]}"
         )
-    return result_event, context_tokens
+    return result_event, context_tokens, cache_ttl_seconds
 
 
 def run_claude_turn(
@@ -358,8 +362,9 @@ def run_claude_turn(
     cmd = _build_cmd(prompt, mcp_config, model, system_prompt, append_system_prompt,
                      allowed_tools, permission_mode, resume,
                      partial_messages=on_event is not None)
-    event, context_tokens = _run_stream(cmd, timeout, prompt, on_event)
-    return ClaudeTurn(event.get("result", ""), event.get("session_id"), context_tokens)
+    event, context_tokens, cache_ttl_seconds = _run_stream(cmd, timeout, prompt, on_event)
+    return ClaudeTurn(event.get("result", ""), event.get("session_id"), context_tokens,
+                      cache_ttl_seconds)
 
 
 def run_claude(

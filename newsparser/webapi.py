@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import threading
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 
@@ -22,12 +23,14 @@ from newsparser.bots.core import jobs
 from newsparser.claude import runner
 from newsparser.claude.runner import ClaudeKilled
 from newsparser.gemini import find_youtube_url
+from newsparser.graph.conversation_projector import delete_chat
 from newsparser.graph.traversal import get_context, get_influence_chain
 from newsparser.market import store as market_store
 from newsparser.market.fetcher import TICKERS
 from newsparser.paths import workspace_dir
 from newsparser.scheduler.reports import strip_graph_block
 from newsparser.store import conversations as conv
+from newsparser.store import sessions
 from newsparser.store import sqlite as article_store
 from newsparser.store import threads
 
@@ -92,7 +95,8 @@ def health(request: Request) -> JSONResponse:
 def list_threads(request: Request) -> JSONResponse:
     items = [
         {"id": t["id"], "title": t["title"], "source": "app",
-         "last_message_at": t["last_message_at"] or t["created_at"]}
+         "last_message_at": t["last_message_at"] or t["created_at"],
+         "context_tokens": t["context_tokens"], "cache_expires_at": t["cache_expires_at"]}
         for t in threads.list_all()
     ]
     telegram_chat = os.environ.get("ALLOWED_CHAT_ID")
@@ -107,6 +111,34 @@ async def create_thread(request: Request) -> JSONResponse:
     body = await _json_body(request)
     thread = threads.create(str(body.get("title") or "")[:_TITLE_CHARS])
     return JSONResponse({"id": thread["id"]}, 201)
+
+
+async def rename_thread(request: Request) -> JSONResponse:
+    thread_id = request.path_params["thread_id"]
+    if thread_id == TELEGRAM_THREAD:
+        return JSONResponse({"error": "the Telegram thread is read-only"}, 403)
+    title = str((await _json_body(request)).get("title") or "").strip()[:_TITLE_CHARS]
+    if not title:
+        return JSONResponse({"error": "title is required"}, 400)
+    if not threads.rename(thread_id, title):
+        return JSONResponse({"error": "thread not found"}, 404)
+    return JSONResponse({"id": thread_id, "title": title})
+
+
+def delete_thread(request: Request) -> JSONResponse:
+    thread_id = request.path_params["thread_id"]
+    if thread_id == TELEGRAM_THREAD:
+        return JSONResponse({"error": "the Telegram thread is read-only"}, 403)
+    if threads.get(thread_id) is None:
+        return JSONResponse({"error": "thread not found"}, 404)
+    if thread_id in _RUNS:
+        return JSONResponse({"error": "an answer is in flight for this thread"}, 409)
+    chat_id = threads.chat_id_for(thread_id)
+    threads.delete(thread_id)
+    conv.clear_chat(chat_id)
+    sessions.close_chat(chat_id)
+    threading.Thread(target=delete_chat, args=(chat_id,), daemon=True).start()
+    return JSONResponse({})
 
 
 def get_messages(request: Request) -> JSONResponse:
@@ -131,7 +163,8 @@ async def post_message(request: Request):
     thread_id = request.path_params["thread_id"]
     if thread_id == TELEGRAM_THREAD:
         return JSONResponse({"error": "the Telegram thread is read-only"}, 403)
-    if threads.get(thread_id) is None:
+    thread = threads.get(thread_id)
+    if thread is None:
         return JSONResponse({"error": "thread not found"}, 404)
     text = str((await _json_body(request)).get("text") or "").strip()
     if not text:
@@ -147,7 +180,7 @@ async def post_message(request: Request):
     def emit(event: str, data: dict) -> None:
         loop.call_soon_threadsafe(queue.put_nowait, (event, data))
 
-    run.task = asyncio.create_task(_answer(thread_id, text, run, emit))
+    run.task = asyncio.create_task(_answer(thread, text, run, emit))
     return StreamingResponse(
         _sse(queue), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -171,8 +204,11 @@ def _run_tagged(tag: int, fn, *args, **kwargs):
     return fn(*args, **kwargs)
 
 
-async def _answer(thread_id: str, text: str, run: _Run, emit) -> None:
+async def _answer(thread: dict, text: str, run: _Run, emit) -> None:
+    thread_id = thread["id"]
     chat_id = threads.chat_id_for(thread_id)
+    title = None if thread["renamed"] else asyncio.create_task(
+        asyncio.to_thread(tracker.thread_title, thread["title"], text))
     tool_calls: list[tuple[str, dict]] = []
 
     def on_event(event: dict) -> None:
@@ -203,6 +239,9 @@ async def _answer(thread_id: str, text: str, run: _Run, emit) -> None:
         stored = conv.get_recent_messages(chat_id, 1, kinds=None)[-1]
         refs = _refs(stored["content"], tool_calls)
         conv.set_meta(stored["id"], "refs", refs)
+        new_title = await title if title else ""
+        if new_title:
+            threads.auto_title(thread_id, new_title)
         emit("final", {"message_id": stored["id"], "text": stored["content"], "refs": refs})
     except ClaudeKilled:
         emit("error", {"message": "cancelled"})
@@ -350,6 +389,8 @@ ROUTES = [
     Route("/health", health),
     Route("/threads", list_threads, methods=["GET"]),
     Route("/threads", create_thread, methods=["POST"]),
+    Route("/threads/{thread_id}", rename_thread, methods=["PATCH"]),
+    Route("/threads/{thread_id}", delete_thread, methods=["DELETE"]),
     Route("/threads/{thread_id}/messages", get_messages, methods=["GET"]),
     Route("/threads/{thread_id}/messages", post_message, methods=["POST"]),
     Route("/threads/{thread_id}/cancel", cancel_answer, methods=["POST"]),
@@ -371,7 +412,7 @@ def create_app() -> Starlette:
         routes=ROUTES,
         middleware=[
             Middleware(CORSMiddleware, allow_origins=sorted(origins),
-                       allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type"]),
+                       allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"]),
             Middleware(_OriginGuard, origins=origins),
         ],
         exception_handlers={ValueError: _bad_request},
