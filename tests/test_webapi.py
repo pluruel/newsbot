@@ -1,5 +1,6 @@
 import json
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -91,7 +92,8 @@ def test_create_and_list_threads_with_the_telegram_chat(client):
 
     assert [t["source"] for t in listed] == ["app", "telegram"]
     assert listed[0] == {"id": created.json()["id"], "title": "FOMC", "source": "app",
-                         "last_message_at": listed[0]["last_message_at"]}
+                         "last_message_at": listed[0]["last_message_at"],
+                         "context_tokens": None, "cache_expires_at": None}
     assert listed[1]["id"] == "telegram"
     assert listed[1]["last_message_at"] == "2026-12-01T00:00:00+00:00"
 
@@ -195,6 +197,24 @@ def test_title_follows_the_latest_question(client):
     assert haiku.call_args.args[0] == "이전 제목: FOMC\n최신 질문: 그럼 점도표는?"
     assert haiku.call_args.kwargs["usage_tag"] == "thread_title"
     assert threads.get(thread_id)["title"] == "점도표 전망"
+
+
+def test_thread_list_carries_the_sessions_tokens_and_cache_expiry(client):
+    thread_id = client.post("/threads").json()["id"]
+
+    def fake(prompt, **kw):
+        return runner.ClaudeTurn(text="답", session_id="s1", context_tokens=18420,
+                                 cache_ttl_seconds=3600)
+
+    with _claude(fake):
+        _ask(client, thread_id, "질문")
+
+    listed = client.get("/threads").json()[0]
+    session = sessions.for_thread(thread_id)
+    assert listed["context_tokens"] == 18420
+    assert listed["cache_expires_at"] == session["cache_expires_at"]
+    assert (datetime.fromisoformat(session["cache_expires_at"])
+            - datetime.fromisoformat(session["last_used_at"])) == timedelta(hours=1)
 
 
 def test_title_survives_a_haiku_failure(client):

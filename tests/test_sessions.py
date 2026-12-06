@@ -39,6 +39,7 @@ def test_later_turns_update_usage_and_keep_the_title():
     assert row["turns"] == 2
     assert row["context_tokens"] == 5400
     assert row["last_used_at"] == _at(1)
+    assert row["cache_expires_at"] == (NOW - timedelta(minutes=55)).isoformat()
     assert row["title"] == "첫 질문"
 
 

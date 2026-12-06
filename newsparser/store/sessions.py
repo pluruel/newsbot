@@ -8,22 +8,26 @@ def record_turn(
     chat_id: str,
     *,
     context_tokens: int,
+    cache_ttl_seconds: int = 300,
     title: str | None = None,
     thread_id: str | None = None,
     parent_id: str | None = None,
     ts: str | None = None,
 ) -> None:
+    used_at = datetime.fromisoformat(ts) if ts else datetime.now(timezone.utc)
     with _connection() as conn:
         conn.execute(
             """INSERT INTO sessions
-               (id, chat_id, thread_id, parent_id, title, last_used_at, context_tokens)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
+               (id, chat_id, thread_id, parent_id, title, last_used_at, context_tokens,
+                cache_expires_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                    last_used_at = excluded.last_used_at,
                    turns = turns + 1,
-                   context_tokens = excluded.context_tokens""",
-            (session_id, chat_id, thread_id, parent_id, title,
-             ts or datetime.now(timezone.utc).isoformat(), context_tokens),
+                   context_tokens = excluded.context_tokens,
+                   cache_expires_at = excluded.cache_expires_at""",
+            (session_id, chat_id, thread_id, parent_id, title, used_at.isoformat(),
+             context_tokens, (used_at + timedelta(seconds=cache_ttl_seconds)).isoformat()),
         )
 
 

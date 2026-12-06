@@ -148,7 +148,8 @@ def init_conv_db() -> None:
                 last_used_at   TEXT NOT NULL,
                 turns          INTEGER NOT NULL DEFAULT 1,
                 context_tokens INTEGER NOT NULL DEFAULT 0,
-                status         TEXT NOT NULL DEFAULT 'open'
+                status         TEXT NOT NULL DEFAULT 'open',
+                cache_expires_at TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_chat_used
                 ON sessions(chat_id, last_used_at);
@@ -168,10 +169,12 @@ def init_conv_db() -> None:
             );
             """
         )
-        try:
-            conn.execute("ALTER TABLE threads ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0")
-        except sqlite3.OperationalError:
-            pass
+        for ddl in ("ALTER TABLE threads ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE sessions ADD COLUMN cache_expires_at TEXT"):
+            try:
+                conn.execute(ddl)
+            except sqlite3.OperationalError:
+                pass
         conn.commit()
     finally:
         conn.close()

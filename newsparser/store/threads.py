@@ -29,8 +29,10 @@ def list_all() -> list[dict]:
     with _connection() as conn:
         rows = conn.execute(
             """SELECT t.*, (SELECT MAX(ts) FROM messages m WHERE m.chat_id = ? || t.id)
-                   AS last_message_at
-               FROM threads t""",
+                   AS last_message_at, s.context_tokens, s.cache_expires_at
+               FROM threads t LEFT JOIN sessions s ON s.id = (
+                   SELECT id FROM sessions WHERE thread_id = t.id AND status = 'open'
+                   ORDER BY last_used_at DESC, rowid DESC LIMIT 1)""",
             (APP_CHAT_PREFIX,),
         ).fetchall()
     return [dict(r) for r in rows]
