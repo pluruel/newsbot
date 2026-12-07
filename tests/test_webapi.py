@@ -183,6 +183,24 @@ def test_tool_calls_are_stored_with_the_text_written_before_each(client):
     ]
 
 
+def test_article_refs_carry_the_stored_article(client):
+    article_store.insert_article("g1", "GeekNews", "Mirage", "https://news.hada.io/topic?id=1&utm_source=geeknews",
+                                 "2026-12-06T16:35:19+00:00", None, "tech")
+    thread_id = client.post("/threads").json()["id"]
+    answer = "https://news.hada.io/topic?id=1 와 https://example.com/b 참고."
+
+    with _claude(lambda prompt, **kw: runner.ClaudeTurn(text=answer, session_id="s1", context_tokens=10)):
+        final = _ask(client, thread_id, "출처?")[-1][1]
+
+    expected = [
+        {"type": "article", "url": "https://news.hada.io/topic?id=1", "title": "Mirage",
+         "source": "GeekNews", "published": "2026-12-06T16:35:19+00:00"},
+        {"type": "article", "url": "https://example.com/b"},
+    ]
+    assert final["refs"] == expected
+    assert client.get(f"/threads/{thread_id}/messages").json()[1]["refs"] == expected
+
+
 def test_clock_time_at_a_slot_hour_is_not_a_report_ref(workspace):
     (workspace / "cycles" / "tech").mkdir(parents=True)
     (workspace / "cycles" / "tech" / "2026-12-05-09.md").write_text("리포트")

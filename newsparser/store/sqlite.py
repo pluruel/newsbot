@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Generator
+from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 
@@ -48,6 +49,7 @@ def init_db() -> None:
                 fetched_at  TEXT NOT NULL,
                 processed   INTEGER DEFAULT 0
             );
+            CREATE INDEX IF NOT EXISTS idx_pending_articles_url ON pending_articles(url);
             CREATE TABLE IF NOT EXISTS seen_articles (
                 guid    TEXT PRIMARY KEY,
                 seen_at TEXT NOT NULL
@@ -493,3 +495,26 @@ def search_articles(
         ).fetchall()
     by_guid = {r["guid"]: dict(r) for r in rows}
     return [by_guid[g] for g in guids]
+
+
+def _without_tracking(url: str) -> str:
+    parts = urlsplit(url)
+    query = "&".join(p for p in parts.query.split("&") if p and not p.startswith("utm_"))
+    return urlunsplit(parts._replace(query=query))
+
+
+def articles_by_url(urls: list[str]) -> dict[str, dict]:
+    keys = {url: _without_tracking(url) for url in urls}
+    if not keys:
+        return {}
+    exact = sorted(set(keys) | set(keys.values()))
+    tracked = [re.sub(r"[*?\[]", r"[\g<0>]", key) + "[?&]utm_*" for key in set(keys.values())]
+    sql = ("SELECT source, title, url, published, fetched_at FROM pending_articles "
+           f"WHERE url IN ({','.join('?' * len(exact))})" + " OR url GLOB ?" * len(tracked)
+           + " ORDER BY fetched_at")
+    with _connection() as conn:
+        rows = [dict(r) for r in conn.execute(sql, [*exact, *tracked]).fetchall()]
+    by_key: dict[str, dict] = {}
+    for row in rows:
+        by_key.setdefault(_without_tracking(row["url"]), row)
+    return {url: by_key[key] for url, key in keys.items() if key in by_key}

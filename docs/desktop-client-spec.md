@@ -87,7 +87,7 @@ Answers in app threads store their tool calls, returned as `tools` by `GET /thre
 | `entity` | `name` | `graph_query` calls during the answer | `/graph/entity/{name}` |
 | `market` | `instruments`, `start`, `end`, `freq` | `market_query` calls | `/market` |
 | `report` | `category`, `slot` | `YYYY-MM-DD-HH` or `YYYY-MM-DD HH` in the answer that matches a stored cycle report | `/reports/{category}/{slot}` |
-| `article` | `url` | URLs in the answer | open in a browser |
+| `article` | `url`, plus `title`, `source`, `published` when the URL matches a stored article (`utm_` parameters ignored) | URLs in the answer | open in a browser |
 
 ### Read-only data
 

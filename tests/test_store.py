@@ -4,7 +4,7 @@ from newsparser.scripts import normalize_published
 from newsparser.store.sqlite import (
     init_db, is_seen, mark_seen, insert_article, get_unprocessed,
     mark_processed, record_alert, get_alerted_guids, get_unclassified, update_category,
-    get_between, search_articles, _connection,
+    get_between, search_articles, articles_by_url, _connection,
 )
 
 def test_init_db_creates_tables():
@@ -301,3 +301,21 @@ def test_search_articles_orders_by_parsed_publish_date_across_formats():
 
     assert [r["guid"] for r in search_articles("AI", limit=3)] == ["dec", "nov", "sep"]
     assert search_articles("nothing-matches") == []
+
+
+def test_articles_by_url_ignores_utm_parameters_on_either_side():
+    insert_article("g1", "GeekNews", "Mirage", "https://news.hada.io/topic?id=1&utm_source=geeknews",
+                   "2026-12-06T16:35:19+00:00", None)
+    insert_article("g2", "Reuters", "NSA", "https://r.com/a", "2026-12-06T00:00:00+00:00", None)
+
+    found = articles_by_url([
+        "https://news.hada.io/topic?id=1",
+        "https://r.com/a?utm_medium=rss",
+        "https://news.hada.io/topic?id=12",
+        "https://news.hada.io/rss/news",
+    ])
+
+    assert {url: row["title"] for url, row in found.items()} == {
+        "https://news.hada.io/topic?id=1": "Mirage",
+        "https://r.com/a?utm_medium=rss": "NSA",
+    }
