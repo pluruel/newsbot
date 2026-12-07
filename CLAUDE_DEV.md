@@ -43,7 +43,7 @@ Context for working on this codebase with Claude Code.
   - **`append_system_prompt`, not `system_prompt`.** `--system-prompt` *replaces* Claude Code's own system prompt and would drop the agentic scaffolding the tool calls depend on; `--append-system-prompt` adds to it. `runner.py` exposes both and `test_runner.py` pins the distinction.
   - Rules here are defensive, and each has a test: the "don't ask for a slot" rule in `start_job`'s docstring (`start_job` has no slot argument), the interpolated KST clock (nothing in `deploy/` pins the host to Asia/Seoul), and the per-tool timestamp timezones. Move one, move its test.
 - **YouTube links leave the Claude stack entirely.** A chat message containing a YouTube URL is routed by `newsparser/bots/tracker/bot.py` to `run_youtube` instead of `run_tracker`: Claude cannot watch a video, so `newsparser/gemini.py` builds the prompt and sends it — with the watch URL as a `{"type": "video", "uri": ...}` part — to an internal MCP server (spec: `mcp.md`), which calls Gemini on Vertex AI (`client.interactions` + `VideoContent(uri=...)`, a YouTube URL directly — no download, no upload). This is the only non-Anthropic model call in the system.
-  - **No Google credentials on this host.** The GCP service-account key lives only on the MCP server host (VPN side). The tracker runs `bypassPermissions` with Bash while scraped article text is in its context, so a key on this disk was one injected `cat gcp-k*` away from leaking (the hooks were tested and bypassed). `gemini.py` speaks `mcp.client.streamable_http` to `GEMINI_MCP_URL` with bearer `GEMINI_MCP_TOKEN` (both in `.env`; unset → `GeminiError`). `GEMINI_MODEL` (default `gemini-3.7-flash`) still picks the model; the server allow-lists it.
+  - **No Google credentials on this host.** The GCP service-account key lives only on the MCP server host (VPN side). The tracker has a shell (auto mode) while scraped article text is in its context, so a key on this disk was one injected `cat gcp-k*` away from leaking (the hooks were tested and bypassed). `gemini.py` speaks `mcp.client.streamable_http` to `GEMINI_MCP_URL` with bearer `GEMINI_MCP_TOKEN` (both in `.env`; unset → `GeminiError`). `GEMINI_MODEL` (default `gemini-3.7-flash`) still picks the model; the server allow-lists it.
   - The server raises a tool error for blank output (blocked / private video) and for API exceptions; `gemini.py` wraps every tool error and transport failure as `GeminiError`. `google-genai` is no longer a dependency here — `VideoContent` serialization is the server's test, not ours.
   - **No fallback to Claude on failure.** Unconfigured or unreachable server, blocked video — all raise `GeminiError` and the bot reports it. A Claude answer here would be written without having seen the video, which is worse than an error.
   - **Stored in SQLite, held out of Neo4j.** `_persist_exchange(..., project=False)` — the summary is in the history `load_history` reads, so a follow-up ("그 영상이랑 이번 사이클이랑 어떻게 엮여?") reaches the tracker with the video in context and does its graph lookups on *that* turn. Projecting would entity-link the summary, putting a video's claims in the knowledge graph where `graph_query` returns them next to vetted article-derived facts with nothing to tell them apart. History bloat is not the concern — `load_history` caps at 10 turns and `_needed_history_depth` already prunes by relevance.
@@ -60,7 +60,7 @@ Context for working on this codebase with Claude Code.
 - **App threads are rows in `conversations.db.threads`**; their turns are ordinary `messages` under chat id `app:{id}`, so search, recall tools and graph projection treat them like Telegram turns. The Telegram chat (`ALLOWED_CHAT_ID`) is exposed as one read-only thread, id `telegram`. The dispatcher drops `app:` chat ids from job requests — they are not Telegram chats, and sending a completion notice there would fail the job.
 - **Streaming**: `run_claude_turn(on_event=...)` adds `--include-partial-messages` and hands every stream-json event to the callback (on the reader thread). The API maps top-level `text_delta`s to `delta` and `tool_use` blocks to `tool`, and only reads the stored answer back for `final`. Responses carry `X-Accel-Buffering: no`, so Nginx does not buffer them, and a `: ping` comment every 15s keeps idle proxies from closing the stream during long tool calls.
 - **Cancel** tags the run with a per-answer id in `runner.CURRENT_JOB` and uses `runner.kill_job` — the same path the dispatcher uses for jobs. A cancel that lands before the subprocess exists is applied on its first event.
-- **No auth by design (Tailscale only), but there is an Origin guard.** The answers run `claude` with `bypassPermissions`, so a cross-site `fetch` from any page open in the user's browser would otherwise be shell access. Non-GET requests with an `Origin` outside `NEWSBOT_API_ORIGINS` get 403; requests without `Origin` (curl, the Rust side) pass.
+- **No auth by design (Tailscale only), but there is an Origin guard.** The answers run `claude` with a shell (auto mode), so a cross-site `fetch` from any page open in the user's browser would otherwise be shell access. Non-GET requests with an `Origin` outside `NEWSBOT_API_ORIGINS` get 403; requests without `Origin` (curl, the Rust side) pass.
 
 ---
 
@@ -103,9 +103,14 @@ Gotchas that bite, none obvious from the file tree:
   still deliver its reply.
 - **systemd gives units a minimal PATH** — the dispatcher unit sets `CLAUDE_BIN` (wired by
   deploy.sh) so `runner.py` finds the CLI.
-- **Only the tracker is a tool-bearing headless run.** It is trusted telegram input and runs
-  `bypassPermissions`. Denied tool calls are logged by `runner.py` and surface in
-  `workspace/jobs.json` under `activity.denials`. The news-tainted jobs (cycle/reflect/weekly), the
+- **Only the tracker is a tool-bearing headless run.** It runs `--permission-mode auto` with
+  `mcp__newsparser` and the file tools allowlisted. Bash is deliberately not in the list (auto mode
+  drops a bare `Bash` allow anyway): read-only shell is auto-approved, everything else goes through
+  the auto-mode classifier, and `permissions.deny` still applies. Denied tool calls are logged by
+  `runner.py` and surface in `workspace/jobs.json` under `activity.denials` — except denials inside
+  a sub-agent the run spawned, which do not reach the top-level `permission_denials` (measured).
+  Classifier rules (`autoMode`) are read from `~/.claude/settings.json` only, never from the
+  project `.claude/settings.json`. The news-tainted jobs (cycle/reflect/weekly), the
   classifier, resolver, and headline picker have no tool surface to police at all — they are direct
   API calls, so their taint is handled by construction rather than by a tool policy.
   (`plan-tool-policy.md` is the historical design for the old per-job allowlists.)
@@ -127,9 +132,15 @@ Gotchas that bite, none obvious from the file tree:
     spontaneously tried to shell out to the same data. Narrow `Bash(...)` allowlists are not the
     fix either — an exact-match whitelist gets phrased around and the write is silently lost (the
     old cycle allowlist needed a safety net for exactly that, one reason cycle left `claude -p`).
-- **Planned, not done — the tracker drops to `default` + `Read/Grep/Glob` + `mcp__newsparser__*`.**
-  MCP server wildcards work, so there is no per-tool list to drift. Diagnosis survives on the
-  read-only path; what goes is arbitrary write and arbitrary execution. The ignore list was the one
+- **The tracker's `claude` gets an allowlisted environment, not the dispatcher's.** `runner.py`
+  passes only `_ENV_PASSTHROUGH` names plus `LC_*`/`CLAUDE_*`, so `.env` secrets (Telegram, API key,
+  Neo4j, Gemini) are not in the CLI's or Bash's environment; the MCP server calls `load_dotenv()`
+  itself. A new non-secret variable the CLI or MCP server needs from the unit file must be added to
+  `_ENV_PASSTHROUGH`. Not covered: `.env` on disk and `/proc/<dispatcher pid>/environ` are still
+  readable by the service user — the deny rules and the classifier guard those, not an OS boundary.
+- **Considered, not done — dropping the tracker to `default` + `Read/Grep/Glob` + `mcp__newsparser`.**
+  That removes arbitrary execution outright instead of classifying it; auto mode was chosen to keep
+  ad-hoc shell. The ignore list was the one
   feature that depended on `Edit`/`Bash`, which is why it moved to MCP tools first. Deliberately
   **not** doing self-modification of code: it needs human review either way, so the verify/rollback
   machinery it would require costs more than it returns. Data-tier self-edit (reflect rewriting

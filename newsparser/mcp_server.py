@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from datetime import date as _date, datetime as _datetime, time as _time, timezone as _tz
 from pathlib import Path
 
+from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
 from newsparser.graph.traversal import get_context, get_influence_chain, format_context_for_claude
@@ -646,4 +647,5 @@ def tail_logs(service: str, n: int = 50) -> str:
 
 
 if __name__ == "__main__":
+    load_dotenv()
     mcp.run(transport="stdio")

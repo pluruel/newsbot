@@ -40,6 +40,13 @@ class ClaudeTurn:
 
 
 _SESSION_MISSING = "No conversation found with session ID"
+
+_ENV_PASSTHROUGH = (
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TMPDIR",
+    "WORKSPACE_DIR", "DB_PATH", "CONV_DB_PATH", "MARKET_DB_PATH",
+    "NEO4J_URI", "NEO4J_USER", "NEWSBOT_OPS_BIN",
+)
+_ENV_PASSTHROUGH_PREFIXES = ("LC_", "CLAUDE_")
 _CONTEXT_USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
@@ -265,6 +272,8 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str,
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, cwd=_PROJECT_ROOT,
+            env={k: v for k, v in os.environ.items()
+                 if k in _ENV_PASSTHROUGH or k.startswith(_ENV_PASSTHROUGH_PREFIXES)},
         )
     except OSError as exc:
         raise ClaudeError(f"failed to start claude: {exc}") from exc
@@ -381,7 +390,7 @@ def run_claude(
     """Invoke claude CLI headless and return the result text. Raises ClaudeError on failure (including timeout).
 
     permission_mode defaults to "default" (auto-deny outside allowed_tools) —
-    trusted-input call sites must opt UP to bypassPermissions explicitly.
+    call sites that need more must opt up explicitly.
 
     Standing instructions belong in `append_system_prompt`, not `prompt`: it is
     the system-prompt slot, so it is not re-read as fresh user content every

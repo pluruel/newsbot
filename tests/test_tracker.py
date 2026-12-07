@@ -49,6 +49,8 @@ def test_run_tracker_calls_claude_with_mcp_config():
     prompt = args[0]
     assert "FOMC" in prompt
     assert kwargs.get("mcp_config") is not None
+    assert kwargs["permission_mode"] == "auto"
+    assert "Bash" not in kwargs["allowed_tools"]
     assert answer == "Claude answer"
 
 

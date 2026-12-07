@@ -30,7 +30,7 @@ jobs = JobManager(_WORKSPACE)
 
 def _authorized(chat_id: str) -> bool:
     """Fail-closed chat gate: with ALLOWED_CHAT_ID unset, nobody is authorized.
-    (The tracker runs claude with bypassPermissions as the service user — an open
+    (The tracker runs claude with a shell as the service user — an open
     gate would hand shell access to anyone who can message the bot.)"""
     allowed = os.environ.get("ALLOWED_CHAT_ID")
     return bool(allowed) and chat_id == allowed

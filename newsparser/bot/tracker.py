@@ -305,8 +305,8 @@ def _answer(
         mcp_config=str(_MCP_CONFIG),
         model=TRACKER_MODEL,
         append_system_prompt=SYSTEM_PROMPT,
-        allowed_tools=["Bash", "Read", "Edit", "Write", "Grep", "Glob"],
-        permission_mode="bypassPermissions",
+        allowed_tools=["mcp__newsparser", "Read", "Edit", "Write", "Grep", "Glob"],
+        permission_mode="auto",
         resume=resume,
         on_event=on_event,
     )
