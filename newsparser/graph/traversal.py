@@ -1,5 +1,10 @@
 from newsparser.graph.neo4j_client import get_driver
 
+EGO_FIRST_RING = 12
+EGO_CHILDREN = 3
+OVERVIEW_NODES = 40
+OVERVIEW_EDGES = 80
+
 
 def get_context(entity_name: str, days: int = 7, category: str | None = None) -> list[dict]:
     """Return neighbors within 2 hops updated within last N days, nearest first.
@@ -24,6 +29,86 @@ def get_context(entity_name: str, days: int = 7, category: str | None = None) ->
     with get_driver().session() as session:
         result = session.run(cypher, **params)
         return [dict(r) for r in result]
+
+
+def _links(anchors: list[str], days: int, category: str | None) -> list[dict]:
+    cypher = (
+        "MATCH (a)-[r]-(b) "
+        "WHERE toLower(a.canonical_name) IN $anchors "
+        "AND b.canonical_name IS NOT NULL "
+        "AND datetime(b.last_seen) >= datetime() - duration({days: $days}) "
+    )
+    params: dict = {"anchors": anchors, "days": days}
+    if category is not None:
+        cypher += "AND b.category = $category "
+        params["category"] = category
+    cypher += (
+        "RETURN a.canonical_name AS anchor, b.canonical_name AS name, labels(b)[0] AS label, "
+        "  coalesce(b.mention_count, 0) AS mentions, type(r) AS type, "
+        "  coalesce(r.impact_score, 0.0) AS impact, startNode(r) = a AS outgoing "
+        "ORDER BY impact DESC, mentions DESC LIMIT 1000"
+    )
+    with get_driver().session() as session:
+        return [dict(r) for r in session.run(cypher, **params)]
+
+
+def get_ego_graph(entity_name: str, days: int = 7, category: str | None = None) -> dict:
+    center = entity_name.lower()
+    display: dict[str, str] = {}
+    neighbors: list[dict] = []
+    edges: list[dict] = []
+    anchors = [center]
+    for hops, per_anchor in ((1, EGO_FIRST_RING), (2, EGO_CHILDREN)):
+        taken: dict[str, int] = {}
+        added: list[str] = []
+        for row in _links(anchors, days, category) if anchors else []:
+            anchor, key = row["anchor"].lower(), row["name"].lower()
+            display.setdefault(anchor, row["anchor"])
+            if key == center or key in display or taken.get(anchor, 0) >= per_anchor:
+                continue
+            display[key] = row["name"]
+            taken[anchor] = taken.get(anchor, 0) + 1
+            added.append(key)
+            neighbors.append({"name": row["name"], "label": row["label"],
+                              "mentions": row["mentions"], "hops": hops})
+            ends = (display[anchor], row["name"])
+            source, target = ends if row["outgoing"] else ends[::-1]
+            edges.append({"source": source, "target": target,
+                          "type": row["type"], "impact": row["impact"]})
+        anchors = added
+    return {"entity": display.get(center, entity_name), "neighbors": neighbors, "edges": edges}
+
+
+def get_overview(days: int = 7, category: str | None = None) -> dict:
+    recent = "datetime(r.last_seen) >= datetime() - duration({days: $days}) "
+    params: dict = {"days": days}
+    if category is not None:
+        recent += "AND r.category = $category "
+        params["category"] = category
+    with get_driver().session() as session:
+        nodes = [dict(r) for r in session.run(
+            "MATCH (n)-[r]-(m) "
+            "WHERE n.canonical_name IS NOT NULL AND m.canonical_name IS NOT NULL AND " + recent +
+            "WITH n.canonical_name AS name, head(collect(labels(n)[0])) AS label, "
+            "  max(coalesce(n.mention_count, 0)) AS mentions, "
+            "  sum(coalesce(r.impact_score, 0.0)) AS weight "
+            "ORDER BY weight DESC LIMIT $limit RETURN name, label, mentions",
+            limit=OVERVIEW_NODES, **params,
+        )]
+        rows = session.run(
+            "MATCH (a)-[r]->(b) "
+            "WHERE a.canonical_name IN $names AND b.canonical_name IN $names "
+            "AND a.canonical_name <> b.canonical_name AND " + recent +
+            "RETURN a.canonical_name AS source, b.canonical_name AS target, type(r) AS type, "
+            "  coalesce(r.impact_score, 0.0) AS impact ORDER BY impact DESC LIMIT 400",
+            names=[n["name"] for n in nodes], **params,
+        )
+        edges: dict[frozenset, dict] = {}
+        for row in rows:
+            edges.setdefault(frozenset((row["source"], row["target"])), dict(row))
+    kept = list(edges.values())[:OVERVIEW_EDGES]
+    linked = {name for edge in kept for name in (edge["source"], edge["target"])}
+    return {"nodes": [n for n in nodes if n["name"] in linked], "edges": kept}
 
 
 def get_influence_chain(entity_name: str, category: str | None = None) -> list[dict]:

@@ -24,7 +24,7 @@ from newsparser.claude import runner
 from newsparser.claude.runner import ClaudeKilled
 from newsparser.gemini import find_youtube_url
 from newsparser.graph.conversation_projector import delete_chat
-from newsparser.graph.traversal import get_context, get_influence_chain
+from newsparser.graph.traversal import get_ego_graph, get_influence_chain, get_overview
 from newsparser.market import store as market_store
 from newsparser.market.fetcher import TICKERS
 from newsparser.paths import workspace_dir
@@ -312,11 +312,21 @@ def graph_entity(request: Request) -> JSONResponse:
     category = None if category in (None, "", "both") else category
     days = _clamp(request.query_params.get("days"), 7, 365)
     try:
-        neighbors = get_context(name, days, category=category)
+        ego = get_ego_graph(name, days, category=category)
         chains = get_influence_chain(name, category=category)
     except (DriverError, Neo4jError) as exc:
         return JSONResponse({"error": f"graph unavailable: {exc}"}, 503)
-    return JSONResponse({"entity": name, "neighbors": neighbors, "chains": chains})
+    return JSONResponse({**ego, "chains": chains})
+
+
+def graph_overview(request: Request) -> JSONResponse:
+    category = request.query_params.get("category")
+    category = None if category in (None, "", "both") else category
+    try:
+        overview = get_overview(_clamp(request.query_params.get("days"), 7, 365), category=category)
+    except (DriverError, Neo4jError) as exc:
+        return JSONResponse({"error": f"graph unavailable: {exc}"}, 503)
+    return JSONResponse(overview)
 
 
 def market(request: Request) -> JSONResponse:
@@ -396,6 +406,7 @@ ROUTES = [
     Route("/threads/{thread_id}/cancel", cancel_answer, methods=["POST"]),
     Route("/reports", list_reports),
     Route("/reports/{category}/{slot}", get_report),
+    Route("/graph/overview", graph_overview),
     Route("/graph/entity/{name:path}", graph_entity),
     Route("/market", market),
     Route("/articles/search", search_articles),
