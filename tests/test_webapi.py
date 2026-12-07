@@ -419,23 +419,32 @@ def test_report_lookups_reject_bad_input(client):
 
 
 def test_graph_entity(client):
-    with patch.object(webapi, "get_context",
-                      return_value=[{"name": "TSMC", "label": "Company", "mentions": 3}]) as ctx, \
+    ego = {"entity": "Nvidia",
+           "neighbors": [{"name": "TSMC", "label": "Company", "mentions": 3, "hops": 1}],
+           "edges": [{"source": "Nvidia", "target": "TSMC", "type": "INFLUENCES", "impact": 0.8}]}
+    with patch.object(webapi, "get_ego_graph", return_value=ego) as ctx, \
          patch.object(webapi, "get_influence_chain",
                       return_value=[{"chain": ["Nvidia", "TSMC"], "depth": 1}]):
         response = client.get("/graph/entity/Nvidia?days=14&category=tech")
 
     ctx.assert_called_once_with("Nvidia", 14, category="tech")
-    assert response.json() == {
-        "entity": "Nvidia",
-        "neighbors": [{"name": "TSMC", "label": "Company", "mentions": 3}],
-        "chains": [{"chain": ["Nvidia", "TSMC"], "depth": 1}],
-    }
+    assert response.json() == {**ego, "chains": [{"chain": ["Nvidia", "TSMC"], "depth": 1}]}
+
+
+def test_graph_overview(client):
+    overview = {"nodes": [{"name": "Nvidia", "label": "Company", "mentions": 9}], "edges": []}
+    with patch.object(webapi, "get_overview", return_value=overview) as get:
+        response = client.get("/graph/overview?days=30&category=both")
+
+    get.assert_called_once_with(30, category=None)
+    assert response.json() == overview
 
 
 def test_graph_outage_is_503(client):
-    with patch.object(webapi, "get_context", side_effect=ServiceUnavailable("down")):
+    with patch.object(webapi, "get_ego_graph", side_effect=ServiceUnavailable("down")):
         assert client.get("/graph/entity/Nvidia").status_code == 503
+    with patch.object(webapi, "get_overview", side_effect=ServiceUnavailable("down")):
+        assert client.get("/graph/overview").status_code == 503
 
 
 def test_market_daily_bars(client):
