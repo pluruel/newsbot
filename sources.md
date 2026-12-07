@@ -14,7 +14,6 @@
 | Claude Code Releases | https://github.com/anthropics/claude-code/releases.atom | international | tech | no | rss |
 | Google DeepMind Blog | https://deepmind.google/blog/rss.xml | international | tech | no | rss |
 | TechCrunch AI | https://techcrunch.com/category/artificial-intelligence/feed/ | international | tech | no | rss |
-| Hacker News | https://news.ycombinator.com/rss | tech |  | no | rss |
 | Ars Technica | https://feeds.arstechnica.com/arstechnica/index | tech |  | no | rss |
 | MIT Technology Review | https://www.technologyreview.com/feed/ | tech |  | no | rss |
 | Bloomberg Technology | https://feeds.bloomberg.com/technology/news.rss | tech |  | yes | rss |
@@ -44,5 +43,8 @@ feed (checked 2026-12-07, any user agent), so a body fetch would hit a blocked
 endpoint on each new entry and fall back to the feed summary anyway. With `yes`
 the poller stores that summary directly: a Korean excerpt of about 460
 characters, cut off with "…". The feed carries no link to the original article,
-so a story that also arrives through Hacker News is stored twice under two
+so a story that also arrives through another source is stored twice under two
 guids. The row is a discovery source for titles and timing, not for full text.
+
+Hacker News was removed on 2026-12-07: stories reached it too late for it to be
+useful as a discovery source.
