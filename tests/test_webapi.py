@@ -193,6 +193,15 @@ def test_clock_time_at_a_slot_hour_is_not_a_report_ref(workspace):
     assert webapi._refs("(2026-12-05-09)", []) == [report]
 
 
+def test_article_ref_stops_where_korean_text_starts(workspace):
+    text = "출처는 https://news.ycombinator.com/rss이고 [링크](https://example.com/a?b=1&c=2)."
+
+    assert webapi._refs(text, []) == [
+        {"type": "article", "url": "https://news.ycombinator.com/rss"},
+        {"type": "article", "url": "https://example.com/a?b=1&c=2"},
+    ]
+
+
 def test_follow_up_resumes_the_threads_session(client):
     thread_id = client.post("/threads").json()["id"]
 

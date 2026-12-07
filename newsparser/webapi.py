@@ -46,7 +46,7 @@ _ARTICLE_PREVIEW = 600
 _MCP_PREFIX = "mcp__newsparser__"
 _SLOT = re.compile(r"^\d{4}-\d{2}-\d{2}(-\d{2})?$")
 _SLOT_IN_TEXT = re.compile(r"\b(\d{4}-\d{2}-\d{2})[- ](\d{2})\b(?!:)")
-_URL_IN_TEXT = re.compile(r"https?://[^\s<>()\[\]\"']+")
+_URL_IN_TEXT = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+")
 _RUN_TAGS = itertools.count(1)
 
 
