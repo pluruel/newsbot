@@ -53,7 +53,7 @@ All bodies are JSON. Errors are `{ "error": "..." }` with 400 (bad input), 403 (
 | POST | `/threads` | Create an app thread. Optional body `{ "title": "..." }`; without one, the first question becomes the title. Returns 201 `{ "id": "..." }`. |
 | PATCH | `/threads/{id}` | Rename an app thread. Body: `{ "title": "..." }` (cut to 80 chars). Returns `{ "id", "title" }`. 400 without a title. |
 | DELETE | `/threads/{id}` | Delete an app thread with its messages; its sessions are closed. Returns `{}`. 409 while an answer for this thread is in flight. |
-| GET | `/threads/{id}/messages?n=` | Latest `n` messages (default 500), oldest first: `id`, `role`, `content`, `ts`, `kind`, `refs`. |
+| GET | `/threads/{id}/messages?n=` | Latest `n` messages (default 500), oldest first: `id`, `role`, `content`, `ts`, `kind`, `refs`, `tools`. |
 | POST | `/threads/{id}/messages` | Send a question. Body: `{ "text": "..." }`. Response is an SSE stream (below). 409 while an answer for this thread is in flight. |
 | POST | `/threads/{id}/cancel` | Cancel the in-flight answer. 202, or 404 when nothing is running. |
 
@@ -77,6 +77,8 @@ A message containing a YouTube link is summarised by Gemini, as in Telegram. Tha
 The stream ends after `final` or `error`. If the connection drops mid-answer, the client reloads `/threads/{id}/messages`; the answer is stored server-side either way.
 
 Deltas include any text the model writes before a tool call. Clear the streamed text on each `tool` event, and replace it with `final.text`, which is authoritative. Lines starting with `:` are keep-alive pings (every 15s) and carry no data.
+
+Answers in app threads store their tool calls, returned as `tools` by `GET /threads/{id}/messages`: in call order, each `{ "name", "summary", "prompt" }`, where `name` and `summary` match the `tool` event and `prompt` is the text the model wrote since the previous call. Other messages carry `[]`.
 
 `refs` items, also stored on the assistant message and returned by `GET /threads/{id}/messages`:
 

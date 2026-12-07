@@ -154,7 +154,8 @@ def get_messages(request: Request) -> JSONResponse:
     return JSONResponse([
         {"id": r["id"], "role": r["role"], "content": r["content"], "ts": r["ts"],
          "kind": r["kind"],
-         "refs": r["meta"].get("refs", []) if isinstance(r["meta"], dict) else []}
+         "refs": r["meta"].get("refs", []) if isinstance(r["meta"], dict) else [],
+         "tools": r["meta"].get("tools", []) if isinstance(r["meta"], dict) else []}
         for r in rows
     ])
 
@@ -210,6 +211,8 @@ async def _answer(thread: dict, text: str, run: _Run, emit) -> None:
     title = None if thread["renamed"] else asyncio.create_task(
         asyncio.to_thread(tracker.thread_title, thread["title"], text))
     tool_calls: list[tuple[str, dict]] = []
+    tool_log: list[dict] = []
+    said: list[str] = []
 
     def on_event(event: dict) -> None:
         if run.cancelled:
@@ -219,15 +222,19 @@ async def _answer(thread: dict, text: str, run: _Run, emit) -> None:
             raw = event.get("event") or {}
             delta = raw.get("delta") or {}
             if raw.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+                said.append(delta.get("text", ""))
                 emit("delta", {"text": delta.get("text", "")})
         elif event.get("type") == "assistant":
             for block in (event.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     name = str(block.get("name", "")).removeprefix(_MCP_PREFIX)
                     args = block.get("input") or {}
+                    summary = json.dumps(args, ensure_ascii=False)[:200]
                     tool_calls.append((name, args))
-                    emit("tool", {"name": name,
-                                  "summary": json.dumps(args, ensure_ascii=False)[:200]})
+                    tool_log.append({"name": name, "summary": summary,
+                                     "prompt": "".join(said).strip()})
+                    said.clear()
+                    emit("tool", {"name": name, "summary": summary})
 
     try:
         link = find_youtube_url(text)
@@ -239,6 +246,7 @@ async def _answer(thread: dict, text: str, run: _Run, emit) -> None:
         stored = conv.get_recent_messages(chat_id, 1, kinds=None)[-1]
         refs = _refs(stored["content"], tool_calls)
         conv.set_meta(stored["id"], "refs", refs)
+        conv.set_meta(stored["id"], "tools", tool_log)
         new_title = await title if title else ""
         if new_title:
             threads.auto_title(thread_id, new_title)
