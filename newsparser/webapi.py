@@ -151,12 +151,12 @@ def get_messages(request: Request) -> JSONResponse:
         return JSONResponse({"error": "thread not found"}, 404)
     rows = conv.get_recent_messages(
         chat_id, _clamp(request.query_params.get("n"), 500, 5000), kinds=None)
+    metas = [r["meta"] if isinstance(r["meta"], dict) else {} for r in rows]
+    refs = _with_article_details([meta.get("refs", []) for meta in metas])
     return JSONResponse([
         {"id": r["id"], "role": r["role"], "content": r["content"], "ts": r["ts"],
-         "kind": r["kind"],
-         "refs": r["meta"].get("refs", []) if isinstance(r["meta"], dict) else [],
-         "tools": r["meta"].get("tools", []) if isinstance(r["meta"], dict) else []}
-        for r in rows
+         "kind": r["kind"], "refs": message_refs, "tools": meta.get("tools", [])}
+        for r, meta, message_refs in zip(rows, metas, refs)
     ])
 
 
@@ -250,7 +250,8 @@ async def _answer(thread: dict, text: str, run: _Run, emit) -> None:
         new_title = await title if title else ""
         if new_title:
             threads.auto_title(thread_id, new_title)
-        emit("final", {"message_id": stored["id"], "text": stored["content"], "refs": refs})
+        emit("final", {"message_id": stored["id"], "text": stored["content"],
+                       "refs": _with_article_details([refs])[0]})
     except ClaudeKilled:
         emit("error", {"message": "cancelled"})
     except Exception as exc:
@@ -279,6 +280,16 @@ def _refs(text: str, tool_calls: list[tuple[str, dict]]) -> list[dict]:
         refs.append({"type": "article", "url": url.rstrip(".,;:!?")})
     unique = {json.dumps(ref, sort_keys=True, ensure_ascii=False): ref for ref in refs}
     return list(unique.values())
+
+
+def _with_article_details(refs_per_message: list[list[dict]]) -> list[list[dict]]:
+    found = article_store.articles_by_url(
+        [ref["url"] for refs in refs_per_message for ref in refs if ref.get("type") == "article"])
+    details = {url: {"title": row["title"], "source": row["source"],
+                     "published": row.get("published") or row["fetched_at"]}
+               for url, row in found.items()}
+    return [[{**ref, **details[ref["url"]]} if ref.get("type") == "article" and ref["url"] in details
+             else ref for ref in refs] for refs in refs_per_message]
 
 
 async def cancel_answer(request: Request) -> JSONResponse:
