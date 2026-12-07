@@ -159,6 +159,30 @@ def test_answer_streams_tool_delta_and_final_then_is_stored(client, workspace):
     assert threads.get(thread_id)["title"] == "제목: 최신 질문: 엔비디아 어때?"
 
 
+def test_tool_calls_are_stored_with_the_text_written_before_each(client):
+    thread_id = client.post("/threads").json()["id"]
+
+    def fake(prompt, **kw):
+        kw["on_event"](_text_delta("그래프부터 "))
+        kw["on_event"](_text_delta("볼게요."))
+        kw["on_event"](_tool_use("mcp__newsparser__graph_query", {"entity": "Nvidia"}))
+        kw["on_event"](_text_delta("sub", parent="toolu_1"))
+        kw["on_event"](_tool_use("mcp__newsparser__search_articles", {"keyword": "Nvidia"}))
+        kw["on_event"](_text_delta("답"))
+        return runner.ClaudeTurn(text="답", session_id="s1", context_tokens=10)
+
+    with _claude(fake):
+        events = _ask(client, thread_id, "엔비디아 어때?")
+
+    assert [e for e, _ in events] == ["delta", "delta", "tool", "tool", "delta", "final"]
+    messages = client.get(f"/threads/{thread_id}/messages").json()
+    assert messages[0]["tools"] == []
+    assert messages[1]["tools"] == [
+        {"name": "graph_query", "summary": '{"entity": "Nvidia"}', "prompt": "그래프부터 볼게요."},
+        {"name": "search_articles", "summary": '{"keyword": "Nvidia"}', "prompt": ""},
+    ]
+
+
 def test_clock_time_at_a_slot_hour_is_not_a_report_ref(workspace):
     (workspace / "cycles" / "tech").mkdir(parents=True)
     (workspace / "cycles" / "tech" / "2026-12-05-09.md").write_text("리포트")
