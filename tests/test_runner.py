@@ -154,6 +154,27 @@ def test_activity_hook_called_on_events(tmp_path, monkeypatch):
     assert calls
 
 
+_ENV_BODY = """
+import json, os
+print(json.dumps({"type": "result", "subtype": "success",
+                  "result": json.dumps(dict(os.environ))}))
+"""
+
+
+def test_run_claude_passes_only_allowlisted_env(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _ENV_BODY)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "secret")
+    monkeypatch.setenv("NEWSBOT_API_KEY", "secret")
+    monkeypatch.setenv("NEO4J_PASSWORD", "secret")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth")
+    monkeypatch.setenv("WORKSPACE_DIR", "/ws")
+    env = json.loads(run_claude("query"))
+    assert "secret" not in env.values()
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "oauth"
+    assert env["WORKSPACE_DIR"] == "/ws"
+    assert "PATH" in env
+
+
 def test_run_claude_permission_mode_defaults_to_deny(tmp_path, monkeypatch):
     """Deny-by-default: a call site that omits permission_mode must get
     --permission-mode default, never fall through to settings.json defaultMode."""
