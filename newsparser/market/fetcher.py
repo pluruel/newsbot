@@ -1,8 +1,9 @@
 import logging
 import random
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as clock, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yfinance as yf
@@ -18,6 +19,15 @@ TICKERS: dict[str, str] = {
     "DXY":    "DX-Y.NYB",
     "VIX":    "^VIX",
     "TNX":    "^TNX",
+}
+
+# VIX prints until 16:15 ET; 16:00 lets the 06:00 KST cycle read it with the US close.
+_SESSION_CLOSE: dict[str, tuple[str, clock]] = {
+    "SPX":   ("America/New_York", clock(16, 0)),
+    "NDX":   ("America/New_York", clock(16, 0)),
+    "VIX":   ("America/New_York", clock(16, 0)),
+    "TNX":   ("America/New_York", clock(15, 0)),
+    "KOSPI": ("Asia/Seoul", clock(15, 30)),
 }
 
 _RETRIES = 3
@@ -110,7 +120,13 @@ def fetch_daily(alias: str, start: date, end: date) -> list[dict]:
         )
 
     df = _call_with_retry(call, f"fetch_daily {alias}")
-    return _df_to_daily_bars(alias, df)
+    bars = _df_to_daily_bars(alias, df)
+    if bars and alias in _SESSION_CLOSE:
+        zone, close = _SESSION_CLOSE[alias]
+        now = datetime.now(ZoneInfo(zone))
+        if bars[-1]["date"] == now.date().isoformat() and now.time() < close:
+            bars.pop()
+    return bars
 
 
 def fetch_intraday(alias: str, start: datetime, end: datetime,

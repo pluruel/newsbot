@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -53,6 +53,40 @@ def test_fetch_daily_drops_weekend_and_unfinalized_rows():
         bars = fetcher.fetch_daily("KOSPI", date(2026, 12, 3), date(2026, 12, 7))
 
     assert [b["date"] for b in bars] == ["2026-12-04"]
+
+
+@pytest.mark.parametrize("alias,now_utc,kept", [
+    ("KOSPI", "2026-12-10T03:00", ["2026-12-09"]),
+    ("KOSPI", "2026-12-10T06:29", ["2026-12-09"]),
+    ("KOSPI", "2026-12-10T06:30", ["2026-12-09", "2026-12-10"]),
+    ("SPX", "2026-12-10T20:59", ["2026-12-09"]),
+    ("SPX", "2026-12-10T21:00", ["2026-12-09", "2026-12-10"]),
+    ("VIX", "2026-12-10T21:00", ["2026-12-09", "2026-12-10"]),
+    ("TNX", "2026-12-10T20:00", ["2026-12-09", "2026-12-10"]),
+    ("SPX", "2026-07-09T19:59", ["2026-07-08"]),
+    ("SPX", "2026-07-09T20:00", ["2026-07-08", "2026-07-09"]),
+    ("USDKRW", "2026-12-10T03:00", ["2026-12-09", "2026-12-10"]),
+    ("DXY", "2026-12-10T15:00", ["2026-12-09", "2026-12-10"]),
+])
+def test_fetch_daily_leaves_out_the_bar_of_a_session_still_open(monkeypatch, alias, now_utc, kept):
+    moment = datetime.fromisoformat(now_utc).replace(tzinfo=timezone.utc)
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment.astimezone(tz)
+
+    monkeypatch.setattr(fetcher, "datetime", Frozen)
+    df = _df_daily([
+        {"date": day.isoformat(), "Open": 1.0, "High": 2.0, "Low": 0.5, "Close": 1.5, "Volume": 100}
+        for day in (moment.date() - timedelta(days=1), moment.date())
+    ])
+    fake_ticker = MagicMock()
+    fake_ticker.history.return_value = df
+    with patch.object(fetcher.yf, "Ticker", return_value=fake_ticker):
+        bars = fetcher.fetch_daily(alias, date(2026, 1, 1), moment.date())
+
+    assert [b["date"] for b in bars] == kept
 
 
 def test_fetch_daily_empty_dataframe_returns_empty_list():
