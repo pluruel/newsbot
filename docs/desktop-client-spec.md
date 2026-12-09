@@ -54,7 +54,8 @@ All bodies are JSON. Errors are `{ "error": "..." }` with 400 (bad input), 403 (
 | PATCH | `/threads/{id}` | Rename and/or star an app thread. Body: `{ "title": "..." }` (cut to 80 chars) and/or `{ "starred": true \| false }`. Returns `{ "id", "title", "starred" }`. 400 with neither field. 409 when another thread is already starred (unstar it first) or while this thread is answering or compacting. |
 | DELETE | `/threads/{id}` | Delete an app thread with its messages; its sessions are closed. Returns `{}`. 409 while an answer for this thread is in flight. |
 | GET | `/threads/{id}/messages?n=` | Latest `n` messages (default 500), oldest first: `id`, `role`, `content`, `ts`, `kind`, `refs`, `tools`. |
-| POST | `/threads/{id}/messages` | Send a question. Body: `{ "text": "..." }`. Response is an SSE stream (below). 409 while an answer for this thread is in flight. |
+| POST | `/threads/{id}/messages` | Send a question. Body: `{ "text": "...", "model": "...", "effort": "..." }`; `model` and `effort` are optional and apply to this answer only, defaulting to `default_model` and `default_effort` of `/answer-options`. Response is an SSE stream (below). 400 for a model or effort not listed there. 409 while an answer for this thread is in flight. |
+| GET | `/answer-options` | What a question may be answered with: `{ "models": [{ "id", "label" }], "efforts": [...], "default_model", "default_effort" }`. |
 | POST | `/threads/{id}/cancel` | Cancel the in-flight answer. 202, or 404 when nothing is running. |
 | POST | `/threads/{id}/rewind` | Hide a question and everything after it (the rows stay in the database with `visible = 0`). Body: `{ "message_id": "<id of a user message>" }`. Returns `{ "text", "removed" }` — `text` is the dropped question, for putting back in the input box. The next question starts a new session seeded from what is left. 400 unless the id is a user message of this thread; 409 while the thread is answering or compacting. |
 | GET | `/memories` | Long-term memory written by the starred thread and by compaction, oldest first: `id`, `content`, `ts`. Read-only. |
@@ -65,7 +66,7 @@ After every stored answer the server replaces the title with a one-line Haiku su
 
 The Telegram chat is one read-only thread with id `telegram` (posting to it returns 403). `kind` is `chat` for normal turns and `admin` for workspace edits; the client may hide `admin`.
 
-A message containing a YouTube link is summarised by Gemini, as in Telegram. That stream carries only `final` (or `error`), and it cannot be cancelled.
+A message containing a YouTube link is summarised by Gemini, as in Telegram. That stream carries only `final` (or `error`), and it cannot be cancelled. `model` and `effort` are ignored for it.
 
 ### SSE events for an answer
 

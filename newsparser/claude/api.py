@@ -15,7 +15,7 @@ from newsparser.claude.runner import (
 
 logger = logging.getLogger(__name__)
 
-SCHEDULED_MODEL = "claude-sonnet-5"
+SCHEDULED_MODEL = "claude-sonnet-5-5"
 # Not ANTHROPIC_API_KEY: the tracker's `claude -p` subprocess inherits this
 # process's environment, and the CLI prefers ANTHROPIC_API_KEY over its OAuth
 # token — that name would move the chat answers onto API billing too.

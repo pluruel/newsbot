@@ -24,7 +24,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gemini-3.7-flash"
+DEFAULT_MODEL = "gemini-3.8-flash"
 # TelegramSender truncates at 4096 chars, so an over-long summary loses its tail
 # with no error. Ask for less than that rather than relying on the model.
 _MAX_CHARS = 3000

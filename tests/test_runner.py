@@ -89,7 +89,14 @@ def test_run_claude_includes_model_flag(tmp_path, monkeypatch):
     _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
     argv = _argv_of(run_claude("query"))
     assert "--model" in argv
-    assert "claude-sonnet-5" in argv
+    assert "claude-sonnet-5-5" in argv
+    assert "--effort" not in argv
+
+
+def test_effort_flag_is_passed_when_given(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
+    argv = _argv_of(runner.run_claude_turn("query", effort="xhigh").text)
+    assert argv[argv.index("--effort") + 1] == "xhigh"
 
 
 def test_run_claude_includes_mcp_config_when_given(tmp_path, monkeypatch):
@@ -309,11 +316,11 @@ def test_no_session_flag_without_resume(tmp_path, monkeypatch):
 def test_resumed_call_keeps_the_standing_flags(tmp_path, monkeypatch):
     _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
     argv = _argv_of(run_claude(
-        "query", resume="sess-1", mcp_config="mcp.json", model="claude-opus-5",
+        "query", resume="sess-1", mcp_config="mcp.json", model="claude-opus-5-5",
         append_system_prompt="standing rules", permission_mode="bypassPermissions",
     ))
     assert argv[argv.index("--mcp-config") + 1] == "mcp.json"
-    assert argv[argv.index("--model") + 1] == "claude-opus-5"
+    assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
     assert argv[argv.index("--append-system-prompt") + 1] == "standing rules"
     assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
 

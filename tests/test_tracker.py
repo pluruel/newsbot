@@ -181,7 +181,8 @@ def test_run_tracker_runs_on_opus():
     with patch("newsparser.bot.tracker.classify_query", return_value="both"), \
          patch("newsparser.bot.tracker.run_claude_turn", return_value=_turn("답변입니다")) as mock_claude:
         run_tracker(chat_id="chat123", query="질문")
-    assert mock_claude.call_args.kwargs["model"] == "claude-opus-5"
+    assert mock_claude.call_args.kwargs["model"] == "claude-opus-5-5"
+    assert mock_claude.call_args.kwargs["effort"] is None
 
 
 def test_run_youtube_does_not_invoke_claude():
