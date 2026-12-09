@@ -66,21 +66,52 @@ def for_thread(thread_id: str) -> dict | None:
     return dict(row) if row else None
 
 
+def last_for_thread(thread_id: str) -> dict | None:
+    with _connection() as conn:
+        row = conn.execute(
+            """SELECT * FROM sessions WHERE thread_id = ?
+               ORDER BY last_used_at DESC, rowid DESC LIMIT 1""",
+            (thread_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def compact(session_id: str, summary: str) -> None:
+    with _connection() as conn:
+        conn.execute("UPDATE sessions SET status = 'closed', summary = ? WHERE id = ?",
+                     (summary, session_id))
+
+
+def rewind(session_ids: list[str]) -> None:
+    if not session_ids:
+        return
+    marks = ",".join("?" for _ in session_ids)
+    with _connection() as conn:
+        conn.execute(
+            f"""DELETE FROM sessions WHERE id IN ({marks}) AND NOT EXISTS (
+                    SELECT 1 FROM messages m
+                    WHERE json_extract(m.meta, '$.session_id') = sessions.id
+                      AND m.visible = 1)""",
+            session_ids,
+        )
+        conn.execute(
+            f"UPDATE sessions SET status = 'closed', summary = NULL WHERE id IN ({marks})",
+            session_ids,
+        )
+
+
 def close(session_id: str) -> None:
     with _connection() as conn:
         conn.execute("UPDATE sessions SET status = 'closed' WHERE id = ?", (session_id,))
 
 
 def close_chat(chat_id: str | None = None) -> int:
+    scope, params = ("", ()) if chat_id is None else (" AND chat_id = ?", (chat_id,))
     with _connection() as conn:
-        if chat_id is None:
-            cur = conn.execute("UPDATE sessions SET status = 'closed' WHERE status = 'open'")
-        else:
-            cur = conn.execute(
-                "UPDATE sessions SET status = 'closed' WHERE status = 'open' AND chat_id = ?",
-                (chat_id,),
-            )
-        return cur.rowcount
+        conn.execute(f"UPDATE sessions SET summary = NULL WHERE summary IS NOT NULL{scope}", params)
+        return conn.execute(
+            f"UPDATE sessions SET status = 'closed' WHERE status = 'open'{scope}", params
+        ).rowcount
 
 
 def map_telegram(chat_id: str, telegram_message_id: int, session_id: str) -> None:

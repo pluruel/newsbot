@@ -6,6 +6,7 @@ from unittest.mock import patch
 from newsparser.mcp_server import (
     graph_query, read_cycle_reports, read_conversation_history, read_interests,
     search_conversations, get_conversation_thread, clear_conversation_history,
+    read_memory, remember, forget,
 )
 from newsparser.store import conversations as conv
 
@@ -33,6 +34,31 @@ def test_graph_query_logs_interest_event():
         graph_query("TSMC")
     counts = dict(conv.interest_theme_counts())
     assert counts.get("TSMC") == 1
+
+
+def test_graph_query_in_a_short_thread_logs_no_interest_event(monkeypatch):
+    monkeypatch.setenv("NEWSBOT_THREAD_KIND", "short")
+    with patch("newsparser.mcp_server.get_context", return_value=[]), \
+         patch("newsparser.mcp_server.get_influence_chain", return_value=[]):
+        graph_query("TSMC")
+    assert conv.interest_theme_counts() == []
+
+
+def test_memory_tools_work_only_in_the_long_thread(monkeypatch):
+    monkeypatch.setenv("NEWSBOT_CHAT_ID", "app:t1")
+    for kind in ("short", "telegram"):
+        monkeypatch.setenv("NEWSBOT_THREAD_KIND", kind)
+        assert "장기 스레드에서만" in remember("실질금리 기준으로 답한다")
+        assert "장기 스레드에서만" in read_memory()
+        assert "장기 스레드에서만" in forget(1)
+    assert conv.list_memories() == []
+
+    monkeypatch.setenv("NEWSBOT_THREAD_KIND", "long")
+    assert remember("실질금리 기준으로 답한다") == "메모리 #1 저장."
+    assert read_memory() == "#1 실질금리 기준으로 답한다"
+    assert forget(1) == "메모리 #1 삭제."
+    assert forget(1) == "메모리 #1 없음 — 지운 것 없음."
+    assert read_memory() == "저장된 메모리 없음."
 
 
 def test_read_cycle_reports_returns_n_most_recent(tmp_path):

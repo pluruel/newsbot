@@ -212,6 +212,16 @@ def delete_chat(chat_id: str | None = None) -> None:
         logger.exception("delete_chat failed for %s", chat_id or "all")
 
 
+def delete_messages(ids: list[str]) -> None:
+    if not ids:
+        return
+    try:
+        with get_driver().session() as session:
+            session.run("MATCH (m:Message) WHERE m.id IN $ids DETACH DELETE m", ids=ids)
+    except Exception:
+        logger.exception("delete_messages failed")
+
+
 def messages_about_entity(entity: str, n: int = 10) -> list[dict]:
     """Messages that MENTION an entity (by canonical_name), newest-first.
     The payoff of projection: query conversations through the news graph."""

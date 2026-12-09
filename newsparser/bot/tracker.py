@@ -1,3 +1,4 @@
+import json
 import logging
 import threading
 from datetime import datetime, timedelta, timezone
@@ -5,13 +6,16 @@ from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
 
+from newsparser.claude.api import ask_claude
 from newsparser.claude.haiku import ask_haiku
 from newsparser.claude.runner import ClaudeSessionMissing, run_claude_turn
 from newsparser.classifier import classify_query
 from newsparser.gemini import PLAIN_KOREAN_STYLE, summarize_youtube
 from newsparser.paths import workspace_dir
+from newsparser.prompts import system_prompt
 from newsparser.store import conversations as conv
 from newsparser.store import sessions
+from newsparser.store import threads
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +24,43 @@ HISTORY_MAX_TURNS = 10
 SESSION_WINDOW_HOURS = 12
 SESSION_CANDIDATES = 3
 SESSION_TOKEN_BUDGET = 100_000
+
+COMPACT_IDLE_SECONDS = 1800
+COMPACT_MIN_TOKENS = 40_000
+_COMPACT_TIMEOUT = 300
+_COMPACT_MAX_TOKENS = 4000
+_COMPACT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "memories": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["summary", "memories"],
+    "additionalProperties": False,
+}
+
+_MEMORY_TOOLS = ["mcp__newsparser__read_memory", "mcp__newsparser__remember",
+                 "mcp__newsparser__forget"]
+_WEIGHT_TOOLS = ["mcp__newsparser__write_interests", "mcp__newsparser__clear_interest_events",
+                 "mcp__newsparser__write_manifesto", "mcp__newsparser__project_conversation",
+                 "Edit(workspace/me/**)"]
+_DISALLOWED_TOOLS = {
+    "long": [],
+    "telegram": _MEMORY_TOOLS,
+    "short": _MEMORY_TOOLS + _WEIGHT_TOOLS,
+}
+_KIND_PROMPTS = {
+    "long": (
+        "\n\n이 스레드는 장기 스레드다. 유휴 시간에 자동으로 요약·압축되고, 압축 뒤 첫 프롬프트에 "
+        "누적 요약과 장기 메모리가 주어진다. 사용자가 앞으로도 계속 유효할 선호, 판단 기준, "
+        "지켜볼 대상, 답변 방식을 말하면 remember로 저장하고, 더 이상 맞지 않는 항목은 forget으로 "
+        "지운다. 일회성 질문이나 뉴스 내용 자체는 저장하지 않는다."
+    ),
+    "short": (
+        "\n\n이 스레드는 단기 스레드다. 관심사·매니페스토 수정, 장기 메모리, 지식그래프 반영은 "
+        "여기서 할 수 없다. 요청받으면 별표한 장기 스레드에서 하라고 안내한다."
+    ),
+}
 
 _TITLE_CHARS = 80
 _SEED_PAIRS = 2
@@ -173,22 +214,51 @@ def _handoff(parent: dict) -> str:
     ]
     if not exchanges:
         return ""
-    try:
-        summary = ask_haiku(
-            "\n\n".join(exchanges),
-            "이 대화를 이어받을 어시스턴트를 위한 인수인계 요약을 쓴다. 다룬 주제, 확인된 사실과 "
-            "그 출처, 사용자가 내린 결론과 남은 질문을 한국어 평문으로 간결하게 적는다.",
-            _SUMMARY_MAX_TOKENS,
-            timeout=60,
-            usage_tag="session_summary",
-        )
-    except Exception:
-        summary = ""
+    summary = parent["summary"]
+    if not summary:
+        try:
+            summary = ask_haiku(
+                "\n\n".join(exchanges),
+                "이 대화를 이어받을 어시스턴트를 위한 인수인계 요약을 쓴다. 다룬 주제, 확인된 사실과 "
+                "그 출처, 사용자가 내린 결론과 남은 질문을 한국어 평문으로 간결하게 적는다.",
+                _SUMMARY_MAX_TOKENS,
+                timeout=60,
+                usage_tag="session_summary",
+            )
+        except Exception:
+            summary = ""
     return (
         "\n\n이 대화는 이전 세션에서 이어진다."
         + (f"\n\n이전 세션 요약:\n{summary}" if summary else "")
         + "\n\n이전 세션의 마지막 대화:\n" + "\n\n".join(exchanges[-_SEED_PAIRS:])
     )
+
+
+def compact(session_id: str) -> None:
+    with _SESSION_LOCKS.setdefault(session_id, threading.Lock()):
+        session = sessions.get(session_id)
+        if session is None or session["summary"]:
+            return
+        exchanges = [
+            f"사용자: {u['content']}\n어시스턴트: {a['content']}"
+            for u, a in _extract_pairs(conv.get_session_messages(session_id))
+        ]
+        if not exchanges:
+            return
+        parent = sessions.get(session["parent_id"]) if session["parent_id"] else None
+        memories = "\n".join(f"- {m['content']}" for m in conv.list_memories())
+        result = json.loads(ask_claude(
+            f"<previous_summary>\n{(parent or {}).get('summary') or ''}\n</previous_summary>\n\n"
+            f"<memory>\n{memories}\n</memory>\n\n"
+            "<conversation>\n" + "\n\n".join(exchanges) + "\n</conversation>",
+            system_prompt("compact"),
+            timeout=_COMPACT_TIMEOUT,
+            max_tokens=_COMPACT_MAX_TOKENS,
+            output_schema=_COMPACT_SCHEMA,
+        ))
+        sessions.compact(session_id, result["summary"])
+        for memory in result["memories"]:
+            conv.add_memory(session["chat_id"], memory)
 
 
 def thread_title(previous: str, query: str) -> str:
@@ -215,7 +285,7 @@ def _pick_session(
     reply_to_text: str | None,
 ) -> tuple[dict | None, str]:
     if thread_id is not None:
-        return sessions.for_thread(thread_id), ""
+        return sessions.last_for_thread(thread_id), ""
     if reply_to_telegram_id is not None:
         replied = sessions.for_telegram(chat_id, reply_to_telegram_id)
         if replied is not None:
@@ -248,12 +318,20 @@ def run_tracker(
     if (session is not None and session["status"] == "open"
             and session["context_tokens"] <= SESSION_TOKEN_BUDGET):
         with _SESSION_LOCKS.setdefault(session["id"], threading.Lock()):
-            try:
-                return _answer(chat_id, query, category_hint, thread_id, telegram_message_id,
-                               resume=session["id"], on_event=on_event)
-            except ClaudeSessionMissing:
-                logger.warning("session %s is gone — starting a new one", session["id"])
+            session = sessions.get(session["id"])
+            if session["status"] == "open":
+                try:
+                    return _answer(chat_id, query, category_hint, thread_id, telegram_message_id,
+                                   resume=session["id"], on_event=on_event)
+                except ClaudeSessionMissing:
+                    logger.warning("session %s is gone — starting a new one", session["id"])
     if session is not None:
+        if threads.kind(chat_id) == "long":
+            try:
+                compact(session["id"])
+            except Exception:
+                logger.exception("compaction failed for session %s", session["id"])
+            session = sessions.get(session["id"])
         seed = _handoff(session)
     return _answer(chat_id, query, category_hint, thread_id, telegram_message_id,
                    seed=seed, parent=session, on_event=on_event)
@@ -286,6 +364,13 @@ def _answer(
             slots.append(f"{category} {stems[-1]}")
     slot_line = f"\n\n최신 슬롯: {', '.join(slots)}." if slots else ""
 
+    kind = threads.kind(chat_id)
+    memories = conv.list_memories() if kind == "long" and resume is None else []
+    memory_block = ""
+    if memories:
+        memory_block = "\n\n장기 메모리:\n" + "\n".join(
+            f"#{m['id']} {m['content']}" for m in memories)
+
     prompt = (
         f"지금은 {datetime.now(_KST).strftime('%Y-%m-%d %H:%M')} KST다 "
         "(claude CLI가 도는 호스트의 시간대는 KST가 아닐 수 있으니 네 자체 시계 대신 이 값을 써라). "
@@ -296,7 +381,7 @@ def _answer(
         f"질의 카테고리 힌트: {category_hint}. "
         "graph/cycle/interests 도구를 호출할 때 기본 필터로 쓰되, "
         "질문이 실제로 양쪽에 걸치면 category=None 또는 'both'로 넘긴다."
-        f"{slot_line}{seed}{loose_block}\n\n"
+        f"{slot_line}{seed}{memory_block}{loose_block}\n\n"
         f"사용자 질문: {query}"
     )
 
@@ -304,11 +389,13 @@ def _answer(
         prompt,
         mcp_config=str(_MCP_CONFIG),
         model=TRACKER_MODEL,
-        append_system_prompt=SYSTEM_PROMPT,
+        append_system_prompt=SYSTEM_PROMPT + _KIND_PROMPTS.get(kind, ""),
         allowed_tools=["mcp__newsparser", "Read", "Edit", "Write", "Grep", "Glob"],
+        disallowed_tools=_DISALLOWED_TOOLS[kind],
         permission_mode="auto",
         resume=resume,
         on_event=on_event,
+        env={"NEWSBOT_CHAT_ID": chat_id, "NEWSBOT_THREAD_KIND": kind},
     )
 
     _persist_exchange(chat_id, query, turn.text, meta={"session_id": turn.session_id})
@@ -341,12 +428,15 @@ def _persist_exchange(chat_id: str, query: str, answer: str,
     # Admin/workspace-edit answers are recorded with kind='admin' — kept for audit
     # but excluded from the conversational context that load_history returns.
     kind = "admin" if any(marker in answer for marker in _ADMIN_MARKERS) else "chat"
+    short = threads.kind(chat_id) == "short"
+    if short:
+        meta = {**(meta or {}), "short": True}
     user_id = conv.add_message(chat_id, "user", query, kind=kind, meta=meta)
     asst_id = conv.add_message(
         chat_id, "assistant", answer, reply_to_id=user_id, kind=kind, meta=meta
     )
 
-    if kind == "chat" and project:
+    if kind == "chat" and project and not short:
         # Project into Neo4j off the reply path: a Neo4j outage stalls the driver
         # for its whole connection timeout, and blocking the reply on a best-effort
         # mirror is wrong (SQLite is already the source of truth). Fire-and-forget

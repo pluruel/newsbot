@@ -28,7 +28,8 @@ def get(thread_id: str) -> dict | None:
 def list_all() -> list[dict]:
     with _connection() as conn:
         rows = conn.execute(
-            """SELECT t.*, (SELECT MAX(ts) FROM messages m WHERE m.chat_id = ? || t.id)
+            """SELECT t.*, (SELECT MAX(ts) FROM messages m
+                               WHERE m.chat_id = ? || t.id AND m.visible = 1)
                    AS last_message_at, s.context_tokens, s.cache_expires_at
                FROM threads t LEFT JOIN sessions s ON s.id = (
                    SELECT id FROM sessions WHERE thread_id = t.id AND status = 'open'
@@ -57,6 +58,28 @@ def rename(thread_id: str, title: str) -> bool:
         return cur.rowcount > 0
 
 
+def starred() -> dict | None:
+    with _connection() as conn:
+        row = conn.execute("SELECT * FROM threads WHERE starred = 1").fetchone()
+    return dict(row) if row else None
+
+
+def star(thread_id: str, starred: bool) -> bool:
+    with _connection() as conn:
+        if starred and conn.execute("SELECT 1 FROM threads WHERE starred = 1 AND id != ?",
+                                    (thread_id,)).fetchone():
+            return False
+        conn.execute("UPDATE threads SET starred = ? WHERE id = ?", (int(starred), thread_id))
+    return True
+
+
+def kind(chat_id: str) -> str:
+    if not chat_id.startswith(APP_CHAT_PREFIX):
+        return "telegram"
+    thread = get(chat_id.removeprefix(APP_CHAT_PREFIX))
+    return "long" if thread and thread["starred"] else "short"
+
+
 def delete(thread_id: str) -> None:
     with _connection() as conn:
         conn.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
@@ -64,6 +87,6 @@ def delete(thread_id: str) -> None:
 
 def last_message_at(chat_id: str) -> str | None:
     with _connection() as conn:
-        row = conn.execute("SELECT MAX(ts) FROM messages WHERE chat_id = ?",
+        row = conn.execute("SELECT MAX(ts) FROM messages WHERE chat_id = ? AND visible = 1",
                            (chat_id,)).fetchone()
     return row[0]

@@ -175,6 +175,24 @@ def test_run_claude_passes_only_allowlisted_env(tmp_path, monkeypatch):
     assert "PATH" in env
 
 
+def test_turn_env_is_added_on_top_of_the_allowlist(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _ENV_BODY)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "secret")
+    turn = runner.run_claude_turn("query", env={"NEWSBOT_THREAD_KIND": "short"})
+    env = json.loads(turn.text)
+    assert env["NEWSBOT_THREAD_KIND"] == "short"
+    assert "TELEGRAM_BOT_TOKEN" not in env
+
+
+def test_turn_passes_disallowed_tools(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch, _ARGV_BODY)
+    argv = _argv_of(runner.run_claude_turn(
+        "query", disallowed_tools=["mcp__newsparser__remember", "Edit(workspace/me/**)"]).text)
+    assert argv[argv.index("--disallowedTools") + 1] == (
+        "mcp__newsparser__remember,Edit(workspace/me/**)")
+    assert "--disallowedTools" not in _argv_of(runner.run_claude_turn("query").text)
+
+
 def test_run_claude_permission_mode_defaults_to_deny(tmp_path, monkeypatch):
     """Deny-by-default: a call site that omits permission_mode must get
     --permission-mode default, never fall through to settings.json defaultMode."""

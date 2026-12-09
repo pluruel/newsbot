@@ -23,7 +23,8 @@ mcp = FastMCP("newsparser")
 
 
 def _log_interest_event(entity: str) -> None:
-    _conv.log_interest_event(entity)
+    if os.environ.get("NEWSBOT_THREAD_KIND") != "short":
+        _conv.log_interest_event(entity, chat_id=os.environ.get("NEWSBOT_CHAT_ID"))
 
 
 def _resolve_categories(category: str | None) -> list[str]:
@@ -326,6 +327,41 @@ def write_manifesto(content: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, ensure_ascii=False)
     return "manifesto.md updated."
+
+
+@mcp.tool()
+def read_memory() -> str:
+    """장기 메모리 전체 조회. 한 줄이 한 항목이고 `#id 내용` 형식이다.
+    별표한 장기 스레드에서만 쓸 수 있다."""
+    if os.environ.get("NEWSBOT_THREAD_KIND") != "long":
+        return "장기 메모리는 별표한 장기 스레드에서만 쓸 수 있다."
+    rows = _conv.list_memories()
+    if not rows:
+        return "저장된 메모리 없음."
+    return "\n".join(f"#{r['id']} {r['content']}" for r in rows)
+
+
+@mcp.tool()
+def remember(content: str) -> str:
+    """장기 메모리에 한 항목을 저장한다. 세션이 바뀌어도 계속 유효해야 하는 것만 넣는다 —
+    사용자의 지속적인 선호, 판단 기준, 계속 지켜볼 대상, 답변 방식에 대한 지시.
+    한 항목은 한 문장으로 쓰고, 일회성 질문이나 뉴스 내용 자체는 저장하지 않는다.
+    별표한 장기 스레드에서만 쓸 수 있다."""
+    if os.environ.get("NEWSBOT_THREAD_KIND") != "long":
+        return "장기 메모리는 별표한 장기 스레드에서만 쓸 수 있다."
+    memory_id = _conv.add_memory(os.environ["NEWSBOT_CHAT_ID"], content.strip())
+    return f"메모리 #{memory_id} 저장."
+
+
+@mcp.tool()
+def forget(memory_id: int) -> str:
+    """장기 메모리 한 항목을 지운다. `memory_id`는 read_memory()가 돌려준 `#id`의 숫자다.
+    별표한 장기 스레드에서만 쓸 수 있다."""
+    if os.environ.get("NEWSBOT_THREAD_KIND") != "long":
+        return "장기 메모리는 별표한 장기 스레드에서만 쓸 수 있다."
+    if not _conv.delete_memory(memory_id):
+        return f"메모리 #{memory_id} 없음 — 지운 것 없음."
+    return f"메모리 #{memory_id} 삭제."
 
 
 @mcp.tool()
