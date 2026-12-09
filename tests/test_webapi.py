@@ -1,3 +1,4 @@
+import asyncio
 import json
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -90,12 +91,13 @@ def test_create_and_list_threads_with_the_telegram_chat(client):
 
     listed = client.get("/threads").json()
 
-    assert [t["source"] for t in listed] == ["app", "telegram"]
-    assert listed[0] == {"id": created.json()["id"], "title": "FOMC", "source": "app",
-                         "last_message_at": listed[0]["last_message_at"],
+    assert [t["source"] for t in listed] == ["telegram", "app"]
+    assert listed[1] == {"id": created.json()["id"], "title": "FOMC", "source": "app",
+                         "starred": False,
+                         "last_message_at": listed[1]["last_message_at"],
                          "context_tokens": None, "cache_expires_at": None}
-    assert listed[1]["id"] == "telegram"
-    assert listed[1]["last_message_at"] == "2026-12-01T00:00:00+00:00"
+    assert listed[0]["id"] == "telegram"
+    assert listed[0]["last_message_at"] == "2026-12-01T00:00:00+00:00"
 
 
 def test_telegram_thread_is_omitted_without_an_allowed_chat(client, monkeypatch):
@@ -260,7 +262,7 @@ def test_thread_list_carries_the_sessions_tokens_and_cache_expiry(client):
     with _claude(fake):
         _ask(client, thread_id, "질문")
 
-    listed = client.get("/threads").json()[0]
+    listed = next(t for t in client.get("/threads").json() if t["id"] == thread_id)
     session = sessions.for_thread(thread_id)
     assert listed["context_tokens"] == 18420
     assert listed["cache_expires_at"] == session["cache_expires_at"]
@@ -291,10 +293,10 @@ def test_renamed_thread_keeps_its_name(client):
     with _claude(fake) as claude, patch.object(tracker, "ask_haiku") as haiku:
         _ask(client, thread_id, "질문")
 
-    assert renamed.json() == {"id": thread_id, "title": "내 이름"}
+    assert renamed.json() == {"id": thread_id, "title": "내 이름", "starred": False}
     claude.assert_called_once()
     haiku.assert_not_called()
-    assert client.get("/threads").json()[0]["title"] == "내 이름"
+    assert [t["title"] for t in client.get("/threads").json() if t["id"] == thread_id] == ["내 이름"]
 
 
 def test_rename_rejects_bad_input(client):
@@ -302,6 +304,235 @@ def test_rename_rejects_bad_input(client):
     assert client.patch(f"/threads/{thread_id}", json={"title": " "}).status_code == 400
     assert client.patch("/threads/nope", json={"title": "x"}).status_code == 404
     assert client.patch("/threads/telegram", json={"title": "x"}).status_code == 403
+
+
+def _answers(*session_ids, context_tokens=10):
+    ids = iter(session_ids)
+
+    def fake(prompt, **kw):
+        return runner.ClaudeTurn(text="답", session_id=kw.get("resume") or next(ids),
+                                 context_tokens=context_tokens)
+    return fake
+
+
+def test_starred_thread_lists_first_then_telegram_then_the_rest_newest_first(client):
+    conv.add_message("4242", "user", "텔레그램 질문", ts="2026-12-01T00:00:00+00:00")
+    starred, older, newer = (client.post("/threads").json()["id"] for _ in range(3))
+    with _claude(_answers("s1", "s2")):
+        _ask(client, older, "먼저 한 질문")
+        _ask(client, newer, "나중에 한 질문")
+
+    patched = client.patch(f"/threads/{starred}", json={"starred": True})
+
+    assert patched.json()["starred"] is True
+    listed = client.get("/threads").json()
+    assert [t["id"] for t in listed] == [starred, "telegram", newer, older]
+    assert [t["starred"] for t in listed] == [True, False, False, False]
+
+
+def test_only_one_thread_can_be_starred(client):
+    first, second = (client.post("/threads").json()["id"] for _ in range(2))
+    client.patch(f"/threads/{first}", json={"starred": True})
+
+    refused = client.patch(f"/threads/{second}", json={"starred": True})
+
+    assert refused.status_code == 409
+    assert threads.starred()["id"] == first
+    client.patch(f"/threads/{first}", json={"starred": False})
+    assert client.patch(f"/threads/{second}", json={"starred": True}).status_code == 200
+    assert threads.starred()["id"] == second
+
+
+def test_star_rejects_bad_input(client):
+    assert client.patch("/threads/telegram", json={"starred": True}).status_code == 403
+    assert client.patch("/threads/nope", json={"starred": True}).status_code == 404
+    thread_id = client.post("/threads").json()["id"]
+    assert client.patch(f"/threads/{thread_id}", json={"starred": "yes"}).status_code == 400
+
+
+def test_short_thread_turns_stay_out_of_the_graph_and_the_demand_signal(client):
+    thread_id = client.post("/threads").json()["id"]
+
+    with _claude(_answers("s1")) as claude, \
+         patch.object(tracker, "_project_exchange_bg") as project:
+        _ask(client, thread_id, "단순 질문")
+
+    project.assert_not_called()
+    assert conv.recent_user_queries() == []
+    kwargs = claude.call_args.kwargs
+    assert kwargs["env"] == {"NEWSBOT_CHAT_ID": f"app:{thread_id}", "NEWSBOT_THREAD_KIND": "short"}
+    for tool in ("write_interests", "write_manifesto", "clear_interest_events",
+                 "project_conversation", "remember", "read_memory", "forget"):
+        assert f"mcp__newsparser__{tool}" in kwargs["disallowed_tools"]
+    assert "단기 스레드" in kwargs["append_system_prompt"]
+
+
+def test_starred_thread_feeds_the_graph_the_demand_signal_and_gets_memory(client):
+    thread_id = client.post("/threads").json()["id"]
+    client.patch(f"/threads/{thread_id}", json={"starred": True})
+    conv.add_memory(f"app:{thread_id}", "금리 얘기는 항상 실질금리 기준으로 답한다")
+
+    with _claude(_answers("s1")) as claude, \
+         patch.object(tracker, "_project_exchange_bg") as project:
+        _ask(client, thread_id, "FOMC 어떻게 됐어?")
+        _ask(client, thread_id, "점도표는?")
+
+    assert project.call_count == 2
+    assert [q["content"] for q in conv.recent_user_queries()] == ["점도표는?", "FOMC 어떻게 됐어?"]
+    first, resumed = claude.call_args_list
+    assert first.kwargs["disallowed_tools"] == []
+    assert first.kwargs["env"]["NEWSBOT_THREAD_KIND"] == "long"
+    assert "실질금리 기준으로 답한다" in first.args[0]
+    assert "실질금리 기준으로 답한다" not in resumed.args[0]
+
+
+def test_telegram_keeps_feeding_weights_but_has_no_memory_tools():
+    with _claude(_answers("s1")) as claude:
+        tracker.run_tracker("4242", "FOMC 어떻게 됐어?")
+
+    kwargs = claude.call_args.kwargs
+    assert kwargs["disallowed_tools"] == tracker._MEMORY_TOOLS
+    assert kwargs["env"]["NEWSBOT_THREAD_KIND"] == "telegram"
+    assert [q["content"] for q in conv.recent_user_queries()] == ["FOMC 어떻게 됐어?"]
+
+
+def test_rewind_drops_the_question_and_everything_after_it(client):
+    thread_id = client.post("/threads").json()["id"]
+    with _claude(_answers("s1")):
+        _ask(client, thread_id, "FOMC 어떻게 됐어?")
+        _ask(client, thread_id, "잘못 물어본 질문")
+        _ask(client, thread_id, "그 다음 질문")
+    stored = client.get(f"/threads/{thread_id}/messages").json()
+
+    with patch.object(webapi, "delete_messages") as graph:
+        rewound = client.post(f"/threads/{thread_id}/rewind", json={"message_id": stored[2]["id"]})
+
+    assert rewound.json() == {"text": "잘못 물어본 질문", "removed": 4}
+    graph.assert_called_once_with([m["id"] for m in stored[2:]])
+    assert [m["content"] for m in client.get(f"/threads/{thread_id}/messages").json()] == [
+        "FOMC 어떻게 됐어?", "답"]
+    assert [conv.get_message(m["id"])["visible"] for m in stored] == [1, 1, 0, 0, 0, 0]
+    assert conv.search_messages("잘못 물어본 질문") == []
+    assert [m["content"] for m in conv.iter_all_messages()] == ["FOMC 어떻게 됐어?", "답"]
+    assert [q["content"] for q in conv.recent_user_queries(chat_id=f"app:{thread_id}")] == []
+    assert client.post(f"/threads/{thread_id}/rewind",
+                       json={"message_id": stored[2]["id"]}).status_code == 400
+    assert sessions.get("s1")["status"] == "closed"
+
+    with _claude(_answers("s2")) as claude:
+        _ask(client, thread_id, "다시 묻는 질문")
+    assert claude.call_args.kwargs.get("resume") is None
+    assert "FOMC 어떻게 됐어?" in claude.call_args.args[0]
+    assert "잘못 물어본 질문" not in claude.call_args.args[0]
+    assert sessions.get("s2")["parent_id"] == "s1"
+
+
+def test_rewind_to_the_first_question_leaves_an_empty_thread(client):
+    thread_id = client.post("/threads").json()["id"]
+    with _claude(_answers("s1")):
+        _ask(client, thread_id, "처음 질문")
+    first = client.get(f"/threads/{thread_id}/messages").json()[0]
+
+    with patch.object(webapi, "delete_messages"):
+        client.post(f"/threads/{thread_id}/rewind", json={"message_id": first["id"]})
+
+    assert client.get(f"/threads/{thread_id}/messages").json() == []
+    assert sessions.get("s1") is None
+    with _claude(_answers("s2")) as claude:
+        _ask(client, thread_id, "새 질문")
+    assert claude.call_args.kwargs.get("resume") is None
+
+
+def test_rewind_in_the_starred_thread_undoes_memory_and_interest_events(client):
+    thread_id = client.post("/threads").json()["id"]
+    chat_id = f"app:{thread_id}"
+    client.patch(f"/threads/{thread_id}", json={"starred": True})
+    conv.add_memory(chat_id, "먼저 저장된 메모리")
+    conv.log_interest_event("엔비디아", chat_id=chat_id)
+    with _claude(_answers("s1")):
+        _ask(client, thread_id, "FOMC 어떻게 됐어?")
+        _ask(client, thread_id, "잘못 물어본 질문")
+    conv.add_memory(chat_id, "되감을 메모리")
+    conv.log_interest_event("되감을 테마", chat_id=chat_id)
+    conv.log_interest_event("텔레그램 테마", chat_id="4242")
+    wrong = client.get(f"/threads/{thread_id}/messages").json()[2]
+
+    with patch.object(webapi, "delete_messages"):
+        client.post(f"/threads/{thread_id}/rewind", json={"message_id": wrong["id"]})
+
+    assert [m["content"] for m in conv.list_memories()] == ["먼저 저장된 메모리"]
+    assert dict(conv.interest_theme_counts()) == {"엔비디아": 1, "텔레그램 테마": 1}
+
+
+def test_rewind_rejects_bad_input(client):
+    thread_id = client.post("/threads").json()["id"]
+    other = client.post("/threads").json()["id"]
+    with _claude(_answers("s1", "s2")):
+        _ask(client, thread_id, "질문")
+        _ask(client, other, "다른 스레드 질문")
+    question, answer = client.get(f"/threads/{thread_id}/messages").json()
+    foreign = client.get(f"/threads/{other}/messages").json()[0]
+
+    assert client.post("/threads/telegram/rewind", json={"message_id": "x"}).status_code == 403
+    assert client.post("/threads/nope/rewind", json={"message_id": "x"}).status_code == 404
+    for message_id in ("", "nope", answer["id"], foreign["id"]):
+        assert client.post(f"/threads/{thread_id}/rewind",
+                           json={"message_id": message_id}).status_code == 400
+    webapi._RUNS[thread_id] = webapi._Run(1)
+    assert client.post(f"/threads/{thread_id}/rewind",
+                       json={"message_id": question["id"]}).status_code == 409
+
+
+def test_memories_are_listed_oldest_first(client):
+    assert client.get("/memories").json() == []
+    conv.add_memory("app:t1", "금리는 실질금리 기준으로 본다")
+    conv.add_memory("app:t1", "반도체는 수출 규제를 먼저 확인한다")
+
+    listed = client.get("/memories").json()
+
+    assert [m["content"] for m in listed] == [
+        "금리는 실질금리 기준으로 본다", "반도체는 수출 규제를 먼저 확인한다"]
+    assert set(listed[0]) == {"id", "content", "ts"}
+
+
+def _idle_starred_thread(client, *, context_tokens, idle_hours):
+    thread_id = client.post("/threads").json()["id"]
+    client.patch(f"/threads/{thread_id}", json={"starred": True})
+    used = (datetime.now().astimezone() - timedelta(hours=idle_hours)).isoformat()
+    sessions.record_turn("s1", f"app:{thread_id}", context_tokens=context_tokens,
+                         thread_id=thread_id, ts=used)
+    return thread_id
+
+
+def test_idle_starred_thread_is_compacted(client):
+    _idle_starred_thread(client, context_tokens=tracker.COMPACT_MIN_TOKENS, idle_hours=2)
+    with patch.object(tracker, "compact") as compact:
+        asyncio.run(webapi._compact_if_idle())
+    compact.assert_called_once_with("s1")
+    assert webapi._COMPACTING == set()
+
+
+@pytest.mark.parametrize("context_tokens, idle_hours, answering", [
+    (tracker.COMPACT_MIN_TOKENS - 1, 2, False),
+    (tracker.COMPACT_MIN_TOKENS, 0, False),
+    (tracker.COMPACT_MIN_TOKENS, 2, True),
+])
+def test_small_recent_or_busy_thread_is_not_compacted(client, context_tokens, idle_hours, answering):
+    thread_id = _idle_starred_thread(client, context_tokens=context_tokens, idle_hours=idle_hours)
+    if answering:
+        webapi._RUNS[thread_id] = webapi._Run(1)
+    with patch.object(tracker, "compact") as compact:
+        asyncio.run(webapi._compact_if_idle())
+    compact.assert_not_called()
+
+
+def test_unstarred_threads_are_never_compacted(client):
+    thread_id = client.post("/threads").json()["id"]
+    sessions.record_turn("s1", f"app:{thread_id}", context_tokens=tracker.COMPACT_MIN_TOKENS,
+                         thread_id=thread_id, ts="2026-01-01T00:00:00+00:00")
+    with patch.object(tracker, "compact") as compact:
+        asyncio.run(webapi._compact_if_idle())
+    compact.assert_not_called()
 
 
 def test_delete_removes_the_thread_and_its_messages(client):

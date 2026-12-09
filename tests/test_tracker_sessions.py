@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ from newsparser.claude import runner
 from newsparser.claude.runner import ClaudeError, ClaudeKilled
 from newsparser.store import conversations as conv
 from newsparser.store import sessions
+from newsparser.store import threads
 
 YOUTUBE_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
@@ -458,3 +460,112 @@ def test_different_sessions_run_in_parallel():
 
     assert not any(worker.is_alive() for worker in workers)
     assert errors == []
+
+
+def _starred_chat() -> tuple[str, str]:
+    thread = threads.create()
+    threads.star(thread["id"], True)
+    return thread["id"], threads.chat_id_for(thread["id"])
+
+
+def _compaction(summary="누적 요약", memories=()):
+    return patch.object(tracker, "ask_claude", return_value=json.dumps(
+        {"summary": summary, "memories": list(memories)}, ensure_ascii=False))
+
+
+def test_compaction_stores_the_summary_closes_the_session_and_saves_memories():
+    thread_id, chat_id = _starred_chat()
+    _turn("FOMC 어떻게 됐어?", chat_id=chat_id, thread_id=thread_id, new_id="s1",
+          answer="동결했습니다")
+    conv.add_memory(chat_id, "이미 있는 메모리")
+
+    with _compaction("FOMC 동결을 다뤘다", ["금리는 실질금리 기준으로 본다"]) as api:
+        tracker.compact("s1")
+
+    prompt = api.call_args.args[0]
+    assert "FOMC 어떻게 됐어?" in prompt and "동결했습니다" in prompt
+    assert "이미 있는 메모리" in prompt
+    session = sessions.get("s1")
+    assert (session["status"], session["summary"]) == ("closed", "FOMC 동결을 다뤘다")
+    assert [m["content"] for m in conv.list_memories()] == [
+        "이미 있는 메모리", "금리는 실질금리 기준으로 본다"]
+
+
+def test_compacted_thread_continues_from_the_stored_summary_without_a_haiku_call():
+    thread_id, chat_id = _starred_chat()
+    _turn("FOMC 어떻게 됐어?", chat_id=chat_id, thread_id=thread_id, new_id="s1")
+    with _compaction("FOMC 동결을 다뤘다", ["금리는 실질금리 기준으로 본다"]):
+        tracker.compact("s1")
+
+    claude, haiku = _turn("점도표는?", chat_id=chat_id, thread_id=thread_id, new_id="s2")
+
+    assert _resume(claude) is None
+    prompt = _prompt(claude.call_args)
+    assert "FOMC 동결을 다뤘다" in prompt
+    assert "금리는 실질금리 기준으로 본다" in prompt
+    assert [c for c in haiku.call_args_list if c.kwargs.get("usage_tag") == "session_summary"] == []
+    assert sessions.get("s2")["parent_id"] == "s1"
+
+
+def test_next_compaction_folds_in_the_previous_summary():
+    thread_id, chat_id = _starred_chat()
+    _turn("FOMC 어떻게 됐어?", chat_id=chat_id, thread_id=thread_id, new_id="s1")
+    with _compaction("FOMC 동결을 다뤘다"):
+        tracker.compact("s1")
+    _turn("점도표는?", chat_id=chat_id, thread_id=thread_id, new_id="s2")
+
+    with _compaction("FOMC 동결과 점도표를 다뤘다") as api:
+        tracker.compact("s2")
+
+    prompt = api.call_args.args[0]
+    assert "FOMC 동결을 다뤘다" in prompt
+    assert "점도표는?" in prompt and "FOMC 어떻게 됐어?" not in prompt
+
+
+def test_over_budget_long_thread_is_compacted_before_it_rotates():
+    thread_id, chat_id = _starred_chat()
+    _turn("FOMC 어떻게 됐어?", chat_id=chat_id, thread_id=thread_id, new_id="s1",
+          context_tokens=tracker.SESSION_TOKEN_BUDGET + 1)
+
+    with _compaction("FOMC 동결을 다뤘다"):
+        claude, _ = _turn("점도표는?", chat_id=chat_id, thread_id=thread_id, new_id="s2")
+
+    assert "FOMC 동결을 다뤘다" in _prompt(claude.call_args)
+    assert sessions.get("s1")["summary"] == "FOMC 동결을 다뤘다"
+
+
+def test_failed_compaction_falls_back_to_the_haiku_handoff():
+    thread_id, chat_id = _starred_chat()
+    _turn("FOMC 어떻게 됐어?", chat_id=chat_id, thread_id=thread_id, new_id="s1",
+          context_tokens=tracker.SESSION_TOKEN_BUDGET + 1)
+
+    with patch.object(tracker, "ask_claude", side_effect=ClaudeError("boom")):
+        claude, _ = _turn("점도표는?", chat_id=chat_id, thread_id=thread_id, new_id="s2",
+                          summary="하이쿠 요약")
+
+    assert "하이쿠 요약" in _prompt(claude.call_args)
+    assert sessions.get("s2")["parent_id"] == "s1"
+
+
+def test_compaction_does_not_run_twice_or_on_an_empty_session():
+    thread_id, chat_id = _starred_chat()
+    sessions.record_turn("empty", chat_id, context_tokens=10, thread_id=thread_id)
+    _turn("FOMC 어떻게 됐어?", chat_id=chat_id, thread_id=thread_id, new_id="s1")
+    with _compaction() as api:
+        tracker.compact("empty")
+        tracker.compact("s1")
+        tracker.compact("s1")
+    assert api.call_count == 1
+
+
+def test_clearing_history_drops_the_stored_summary():
+    thread_id, chat_id = _starred_chat()
+    _turn("FOMC 어떻게 됐어?", chat_id=chat_id, thread_id=thread_id, new_id="s1")
+    with _compaction("FOMC 동결을 다뤘다"):
+        tracker.compact("s1")
+
+    conv.clear_chat(chat_id)
+    sessions.close_chat(chat_id)
+
+    claude, _ = _turn("새 질문", chat_id=chat_id, thread_id=thread_id, new_id="s2")
+    assert "FOMC 동결을 다뤘다" not in _prompt(claude.call_args)

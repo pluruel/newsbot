@@ -49,13 +49,15 @@ All bodies are JSON. Errors are `{ "error": "..." }` with 400 (bad input), 403 (
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/threads` | List threads, newest activity first: `id`, `title`, `source` (`app` / `telegram`), `last_message_at`. App threads also carry `context_tokens` and `cache_expires_at` (UTC) of the Claude session behind them, both `null` before the first answer. |
+| GET | `/threads` | List threads: the starred thread first, the Telegram chat second, the rest by latest activity. Fields: `id`, `title`, `source` (`app` / `telegram`), `starred`, `last_message_at`. App threads also carry `context_tokens` and `cache_expires_at` (UTC) of the Claude session behind them, both `null` before the first answer. |
 | POST | `/threads` | Create an app thread. Optional body `{ "title": "..." }`; without one, the first question becomes the title. Returns 201 `{ "id": "..." }`. |
-| PATCH | `/threads/{id}` | Rename an app thread. Body: `{ "title": "..." }` (cut to 80 chars). Returns `{ "id", "title" }`. 400 without a title. |
+| PATCH | `/threads/{id}` | Rename and/or star an app thread. Body: `{ "title": "..." }` (cut to 80 chars) and/or `{ "starred": true \| false }`. Returns `{ "id", "title", "starred" }`. 400 with neither field. 409 when another thread is already starred (unstar it first) or while this thread is answering or compacting. |
 | DELETE | `/threads/{id}` | Delete an app thread with its messages; its sessions are closed. Returns `{}`. 409 while an answer for this thread is in flight. |
 | GET | `/threads/{id}/messages?n=` | Latest `n` messages (default 500), oldest first: `id`, `role`, `content`, `ts`, `kind`, `refs`, `tools`. |
 | POST | `/threads/{id}/messages` | Send a question. Body: `{ "text": "..." }`. Response is an SSE stream (below). 409 while an answer for this thread is in flight. |
 | POST | `/threads/{id}/cancel` | Cancel the in-flight answer. 202, or 404 when nothing is running. |
+| POST | `/threads/{id}/rewind` | Hide a question and everything after it (the rows stay in the database with `visible = 0`). Body: `{ "message_id": "<id of a user message>" }`. Returns `{ "text", "removed" }` — `text` is the dropped question, for putting back in the input box. The next question starts a new session seeded from what is left. 400 unless the id is a user message of this thread; 409 while the thread is answering or compacting. |
+| GET | `/memories` | Long-term memory written by the starred thread and by compaction, oldest first: `id`, `content`, `ts`. Read-only. |
 
 A thread is the client's only handle on a conversation. The server decides which Claude session backs it and may rotate sessions behind one thread. The client never sees or sends a Claude session id.
 

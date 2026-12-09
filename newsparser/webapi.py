@@ -5,8 +5,9 @@ import logging
 import os
 import re
 import threading
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 import uvicorn
 from dotenv import load_dotenv
@@ -23,7 +24,7 @@ from newsparser.bots.core import jobs
 from newsparser.claude import runner
 from newsparser.claude.runner import ClaudeKilled
 from newsparser.gemini import find_youtube_url
-from newsparser.graph.conversation_projector import delete_chat
+from newsparser.graph.conversation_projector import delete_chat, delete_messages
 from newsparser.graph.traversal import get_ego_graph, get_influence_chain, get_overview
 from newsparser.market import store as market_store
 from newsparser.market.fetcher import TICKERS
@@ -40,6 +41,7 @@ TELEGRAM_THREAD = "telegram"
 REPORT_CATEGORIES = ("tech", "markets", "weekly")
 DEFAULT_ORIGINS = "http://tauri.localhost,tauri://localhost,http://localhost:5173"
 PING_SECONDS = 15
+COMPACT_POLL_SECONDS = 300
 SHUTDOWN_GRACE_SECONDS = 5
 _TITLE_CHARS = 80
 _ARTICLE_PREVIEW = 600
@@ -58,6 +60,7 @@ class _Run:
 
 
 _RUNS: dict[str, _Run] = {}
+_COMPACTING: set[str] = set()
 
 
 class _OriginGuard:
@@ -94,7 +97,7 @@ def health(request: Request) -> JSONResponse:
 
 def list_threads(request: Request) -> JSONResponse:
     items = [
-        {"id": t["id"], "title": t["title"], "source": "app",
+        {"id": t["id"], "title": t["title"], "source": "app", "starred": bool(t["starred"]),
          "last_message_at": t["last_message_at"] or t["created_at"],
          "context_tokens": t["context_tokens"], "cache_expires_at": t["cache_expires_at"]}
         for t in threads.list_all()
@@ -102,8 +105,10 @@ def list_threads(request: Request) -> JSONResponse:
     telegram_chat = os.environ.get("ALLOWED_CHAT_ID")
     if telegram_chat:
         items.append({"id": TELEGRAM_THREAD, "title": "Telegram", "source": "telegram",
+                      "starred": False,
                       "last_message_at": threads.last_message_at(telegram_chat)})
     items.sort(key=lambda t: t["last_message_at"] or "", reverse=True)
+    items.sort(key=lambda t: 0 if t["starred"] else 1 if t["source"] == "telegram" else 2)
     return JSONResponse(items)
 
 
@@ -117,12 +122,83 @@ async def rename_thread(request: Request) -> JSONResponse:
     thread_id = request.path_params["thread_id"]
     if thread_id == TELEGRAM_THREAD:
         return JSONResponse({"error": "the Telegram thread is read-only"}, 403)
-    title = str((await _json_body(request)).get("title") or "").strip()[:_TITLE_CHARS]
-    if not title:
-        return JSONResponse({"error": "title is required"}, 400)
-    if not threads.rename(thread_id, title):
+    body = await _json_body(request)
+    title = str(body.get("title") or "").strip()[:_TITLE_CHARS]
+    starred = body.get("starred")
+    if not title and not isinstance(starred, bool):
+        return JSONResponse({"error": "title or starred is required"}, 400)
+    if threads.get(thread_id) is None:
         return JSONResponse({"error": "thread not found"}, 404)
-    return JSONResponse({"id": thread_id, "title": title})
+    if isinstance(starred, bool):
+        if thread_id in _RUNS or thread_id in _COMPACTING:
+            return JSONResponse({"error": "the thread is busy"}, 409)
+        if not threads.star(thread_id, starred):
+            return JSONResponse({"error": "another thread is already starred"}, 409)
+    if title:
+        threads.rename(thread_id, title)
+    thread = threads.get(thread_id)
+    return JSONResponse({"id": thread_id, "title": thread["title"],
+                         "starred": bool(thread["starred"])})
+
+
+async def rewind_thread(request: Request) -> JSONResponse:
+    thread_id = request.path_params["thread_id"]
+    if thread_id == TELEGRAM_THREAD:
+        return JSONResponse({"error": "the Telegram thread is read-only"}, 403)
+    if threads.get(thread_id) is None:
+        return JSONResponse({"error": "thread not found"}, 404)
+    if thread_id in _RUNS or thread_id in _COMPACTING:
+        return JSONResponse({"error": "the thread is busy"}, 409)
+    chat_id = threads.chat_id_for(thread_id)
+    target = conv.get_message(str((await _json_body(request)).get("message_id") or ""))
+    if (target is None or target["chat_id"] != chat_id or target["role"] != "user"
+            or not target["visible"]):
+        return JSONResponse({"error": "message_id must be a user message of this thread"}, 400)
+    removed = conv.rewind_chat(chat_id, target["id"])
+    sessions.rewind(list({m["meta"]["session_id"] for m in removed
+                          if isinstance(m["meta"], dict) and m["meta"].get("session_id")}))
+    threading.Thread(target=delete_messages, args=([m["id"] for m in removed],),
+                     daemon=True).start()
+    return JSONResponse({"text": target["content"], "removed": len(removed)})
+
+
+def list_memories(request: Request) -> JSONResponse:
+    return JSONResponse([{"id": m["id"], "content": m["content"], "ts": m["ts"]}
+                         for m in conv.list_memories()])
+
+
+async def _compact_if_idle() -> None:
+    thread = threads.starred()
+    session = sessions.for_thread(thread["id"]) if thread else None
+    if (session is None or thread["id"] in _RUNS
+            or session["context_tokens"] < tracker.COMPACT_MIN_TOKENS):
+        return
+    last_used = datetime.fromisoformat(session["last_used_at"])
+    if datetime.now(timezone.utc) < max(
+            last_used + timedelta(seconds=tracker.COMPACT_IDLE_SECONDS),
+            datetime.fromisoformat(session["cache_expires_at"] or session["last_used_at"])):
+        return
+    _COMPACTING.add(thread["id"])
+    try:
+        await asyncio.to_thread(tracker.compact, session["id"])
+    finally:
+        _COMPACTING.discard(thread["id"])
+
+
+async def _compact_idle() -> None:
+    while True:
+        await asyncio.sleep(COMPACT_POLL_SECONDS)
+        try:
+            await _compact_if_idle()
+        except Exception:
+            logger.exception("idle compaction failed")
+
+
+@asynccontextmanager
+async def _lifespan(app: Starlette):
+    task = asyncio.create_task(_compact_idle())
+    yield
+    task.cancel()
 
 
 def delete_thread(request: Request) -> JSONResponse:
@@ -423,6 +499,8 @@ ROUTES = [
     Route("/threads/{thread_id}/messages", get_messages, methods=["GET"]),
     Route("/threads/{thread_id}/messages", post_message, methods=["POST"]),
     Route("/threads/{thread_id}/cancel", cancel_answer, methods=["POST"]),
+    Route("/threads/{thread_id}/rewind", rewind_thread, methods=["POST"]),
+    Route("/memories", list_memories),
     Route("/reports", list_reports),
     Route("/reports/{category}/{slot}", get_report),
     Route("/graph/overview", graph_overview),
@@ -446,6 +524,7 @@ def create_app() -> Starlette:
             Middleware(_OriginGuard, origins=origins),
         ],
         exception_handlers={ValueError: _bad_request},
+        lifespan=_lifespan,
     )
 
 

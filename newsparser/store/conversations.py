@@ -95,7 +95,8 @@ def init_conv_db() -> None:
                 ts          TEXT NOT NULL,
                 reply_to_id TEXT REFERENCES messages(id),
                 kind        TEXT NOT NULL DEFAULT 'chat',
-                meta        TEXT
+                meta        TEXT,
+                visible     INTEGER NOT NULL DEFAULT 1
             );
             CREATE INDEX IF NOT EXISTS idx_messages_chat_ts
                 ON messages(chat_id, ts);
@@ -134,7 +135,8 @@ def init_conv_db() -> None:
                 ts    TEXT NOT NULL,
                 theme TEXT NOT NULL,
                 type  TEXT NOT NULL DEFAULT 'query',
-                depth TEXT NOT NULL DEFAULT 'shallow'
+                depth TEXT NOT NULL DEFAULT 'shallow',
+                chat_id TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_interest_events_ts
                 ON interest_events(ts);
@@ -149,7 +151,8 @@ def init_conv_db() -> None:
                 turns          INTEGER NOT NULL DEFAULT 1,
                 context_tokens INTEGER NOT NULL DEFAULT 0,
                 status         TEXT NOT NULL DEFAULT 'open',
-                cache_expires_at TEXT
+                cache_expires_at TEXT,
+                summary        TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_chat_used
                 ON sessions(chat_id, last_used_at);
@@ -165,16 +168,30 @@ def init_conv_db() -> None:
                 id         TEXT PRIMARY KEY,
                 title      TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
-                renamed    INTEGER NOT NULL DEFAULT 0
+                renamed    INTEGER NOT NULL DEFAULT 0,
+                starred    INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS memories (
+                id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts      TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                content TEXT NOT NULL
             );
             """
         )
         for ddl in ("ALTER TABLE threads ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0",
-                    "ALTER TABLE sessions ADD COLUMN cache_expires_at TEXT"):
+                    "ALTER TABLE sessions ADD COLUMN cache_expires_at TEXT",
+                    "ALTER TABLE threads ADD COLUMN starred INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE sessions ADD COLUMN summary TEXT",
+                    "ALTER TABLE interest_events ADD COLUMN chat_id TEXT",
+                    "ALTER TABLE messages ADD COLUMN visible INTEGER NOT NULL DEFAULT 1"):
             try:
                 conn.execute(ddl)
             except sqlite3.OperationalError:
                 pass
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_starred "
+                     "ON threads(starred) WHERE starred = 1")
         conn.commit()
     finally:
         conn.close()
@@ -260,7 +277,7 @@ def get_recent_messages(
     with _connection() as conn:
         rows = conn.execute(
             f"""SELECT * FROM messages
-                WHERE chat_id = ? {kind_filter}
+                WHERE chat_id = ? AND visible = 1 {kind_filter}
                 ORDER BY ts DESC, rowid DESC LIMIT ?""",
             (chat_id, *(kinds or ()), n),
         ).fetchall()
@@ -276,6 +293,7 @@ def get_session_messages(
         rows = conn.execute(
             f"""SELECT * FROM messages
                 WHERE json_extract(meta, '$.session_id') = ? AND kind IN ({placeholders})
+                  AND visible = 1
                 ORDER BY ts, rowid""",
             (session_id, *kinds),
         ).fetchall()
@@ -292,7 +310,7 @@ def get_unattached_messages(
         rows = conn.execute(
             f"""SELECT * FROM messages
                 WHERE chat_id = ? AND ts >= ? AND kind IN ({placeholders})
-                  AND json_extract(meta, '$.session_id') IS NULL
+                  AND visible = 1 AND json_extract(meta, '$.session_id') IS NULL
                 ORDER BY ts, rowid""",
             (chat_id, since, *kinds),
         ).fetchall()
@@ -383,14 +401,14 @@ def search_messages(
         sql = (
             "SELECT m.* FROM messages m "
             "JOIN messages_fts f ON f.rowid = m.rowid "
-            "WHERE messages_fts MATCH ? "
+            "WHERE messages_fts MATCH ? AND m.visible = 1 "
         )
         params.append('"' + keyword.replace('"', '""') + '"')
     else:
         # Escape LIKE wildcards so a keyword of "%" or "_" is matched literally
         # instead of returning every stored message (admin turns included).
         escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        sql = "SELECT m.* FROM messages m WHERE m.content LIKE ? ESCAPE '\\' "
+        sql = "SELECT m.* FROM messages m WHERE m.content LIKE ? ESCAPE '\\' AND m.visible = 1 "
         params.append(f"%{escaped}%")
     if chat_id is not None:
         sql += "AND m.chat_id = ? "
@@ -420,7 +438,7 @@ def iter_all_messages() -> Iterator[dict]:
     """Yield every message ordered by (ts, rowid) — the input for Neo4j reprojection."""
     with _connection() as conn:
         for row in conn.execute(
-            "SELECT * FROM messages ORDER BY ts, rowid"
+            "SELECT * FROM messages WHERE visible = 1 ORDER BY ts, rowid"
         ):
             yield _row_to_dict(row)
 
@@ -431,7 +449,8 @@ def recent_user_queries(
     """Return the user's own questions (role='user', kind='chat'), newest-first.
     The demand-side interest signal for reflect/weekly. ``since`` is an ISO lower
     bound on ``ts``."""
-    sql = "SELECT * FROM messages WHERE role = 'user' AND kind = 'chat'"
+    sql = ("SELECT * FROM messages WHERE role = 'user' AND kind = 'chat' "
+           "AND visible = 1 AND json_extract(meta, '$.short') IS NULL")
     params: list = []
     if since is not None:
         sql += " AND ts >= ?"
@@ -456,6 +475,7 @@ def log_interest_event(
     type: str = "query",
     depth: str = "shallow",
     ts: str | None = None,
+    chat_id: str | None = None,
 ) -> None:
     """Record that the user showed interest in one or more themes. One row per
     theme (defaults to ``[entity]``)."""
@@ -463,8 +483,8 @@ def log_interest_event(
     ts = ts or datetime.now(timezone.utc).isoformat()
     with _connection() as conn:
         conn.executemany(
-            "INSERT INTO interest_events (ts, theme, type, depth) VALUES (?, ?, ?, ?)",
-            [(ts, theme, type, depth) for theme in themes],
+            "INSERT INTO interest_events (ts, theme, type, depth, chat_id) VALUES (?, ?, ?, ?, ?)",
+            [(ts, theme, type, depth, chat_id) for theme in themes],
         )
 
 
@@ -485,3 +505,44 @@ def clear_interest_events() -> int:
     """Delete all interest events (resets the estimation baseline). Returns count."""
     with _connection() as conn:
         return conn.execute("DELETE FROM interest_events").rowcount
+
+
+def add_memory(chat_id: str, content: str) -> int:
+    with _connection() as conn:
+        return conn.execute(
+            "INSERT INTO memories (ts, chat_id, content) VALUES (?, ?, ?)",
+            (datetime.now(timezone.utc).isoformat(), chat_id, content),
+        ).lastrowid
+
+
+def list_memories() -> list[dict]:
+    with _connection() as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM memories ORDER BY id")]
+
+
+def delete_memory(memory_id: int) -> bool:
+    with _connection() as conn:
+        return conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,)).rowcount > 0
+
+
+def rewind_chat(chat_id: str, message_id: str) -> list[dict]:
+    with _connection() as conn:
+        cut = conn.execute(
+            "SELECT ts, rowid FROM messages WHERE id = ? AND chat_id = ? AND visible = 1",
+            (message_id, chat_id)).fetchone()
+        if cut is None:
+            return []
+        rows = conn.execute(
+            """SELECT * FROM messages
+               WHERE chat_id = ? AND visible = 1 AND (ts > ? OR (ts = ? AND rowid >= ?))
+               ORDER BY ts, rowid""",
+            (chat_id, cut["ts"], cut["ts"], cut["rowid"]),
+        ).fetchall()
+        conn.execute(
+            f"UPDATE messages SET visible = 0 WHERE id IN ({','.join('?' for _ in rows)})",
+            [r["id"] for r in rows],
+        )
+        conn.execute("DELETE FROM memories WHERE chat_id = ? AND ts >= ?", (chat_id, cut["ts"]))
+        conn.execute("DELETE FROM interest_events WHERE chat_id = ? AND ts >= ?",
+                     (chat_id, cut["ts"]))
+    return [_row_to_dict(r) for r in rows]

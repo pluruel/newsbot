@@ -237,6 +237,7 @@ def _build_cmd(
     permission_mode: str,
     resume: str | None,
     partial_messages: bool = False,
+    disallowed_tools: list[str] | None = None,
 ) -> list[str]:
     # stream-json (with -p it requires --verbose) so progress is observable while
     # the run is in flight; the final "result" event carries text + usage/cost.
@@ -252,6 +253,8 @@ def _build_cmd(
         cmd += ["--append-system-prompt", append_system_prompt]
     if allowed_tools:
         cmd += ["--allowedTools", ",".join(allowed_tools)]
+    if disallowed_tools:
+        cmd += ["--disallowedTools", ",".join(disallowed_tools)]
     # Always passed explicitly — never fall through to the settings.json
     # defaultMode, so a call site that forgets the kwarg gets deny-by-default,
     # not a silent escalation to whatever the settings file says.
@@ -264,7 +267,8 @@ def _build_cmd(
 
 
 def _run_stream(cmd: list[str], timeout: int, prompt: str,
-                on_event: Callable[[dict], None] | None = None) -> tuple[dict, int]:
+                on_event: Callable[[dict], None] | None = None,
+                env: dict[str, str] | None = None) -> tuple[dict, int]:
     """Run claude, streaming events. Returns the final result event and the
     context size of the last assistant message.
     Raises ClaudeError on failure (including timeout and external kill)."""
@@ -273,7 +277,8 @@ def _run_stream(cmd: list[str], timeout: int, prompt: str,
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, cwd=_PROJECT_ROOT,
             env={k: v for k, v in os.environ.items()
-                 if k in _ENV_PASSTHROUGH or k.startswith(_ENV_PASSTHROUGH_PREFIXES)},
+                 if k in _ENV_PASSTHROUGH or k.startswith(_ENV_PASSTHROUGH_PREFIXES)}
+            | (env or {}),
         )
     except OSError as exc:
         raise ClaudeError(f"failed to start claude: {exc}") from exc
@@ -367,11 +372,13 @@ def run_claude_turn(
     permission_mode: str = "default",
     resume: str | None = None,
     on_event: Callable[[dict], None] | None = None,
+    disallowed_tools: list[str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> ClaudeTurn:
     cmd = _build_cmd(prompt, mcp_config, model, system_prompt, append_system_prompt,
                      allowed_tools, permission_mode, resume,
-                     partial_messages=on_event is not None)
-    event, context_tokens, cache_ttl_seconds = _run_stream(cmd, timeout, prompt, on_event)
+                     partial_messages=on_event is not None, disallowed_tools=disallowed_tools)
+    event, context_tokens, cache_ttl_seconds = _run_stream(cmd, timeout, prompt, on_event, env)
     return ClaudeTurn(event.get("result", ""), event.get("session_id"), context_tokens,
                       cache_ttl_seconds)
 
