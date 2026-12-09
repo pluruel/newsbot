@@ -129,6 +129,8 @@ def init_market_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_market_pulse_ts
                 ON market_pulse(ts);
         """)
+        if "message" not in {r[1] for r in conn.execute("PRAGMA table_info(market_pulse)")}:
+            conn.execute("ALTER TABLE market_pulse ADD COLUMN message TEXT")
 
 
 _UPSERT_DAILY = """INSERT INTO market_daily
@@ -244,18 +246,30 @@ def pulse_exists(instrument: str, interval: str, ts: str) -> bool:
 
 def record_pulse(*, instrument: str, interval: str, ts: str, delta_pct: float,
                  z_score: float | None, floor_pct: float | None,
-                 guids: Iterable[str] = ()) -> None:
+                 guids: Iterable[str] = (), message: str | None = None) -> None:
     with _connection() as conn:
         conn.execute(
             """INSERT INTO market_pulse
-               (instrument, interval, ts, delta_pct, z_score, floor_pct, guids, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               (instrument, interval, ts, delta_pct, z_score, floor_pct, guids, created_at,
+                message)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(instrument, interval, ts) DO UPDATE SET
                    delta_pct=excluded.delta_pct, z_score=excluded.z_score,
-                   floor_pct=excluded.floor_pct, guids=excluded.guids""",
+                   floor_pct=excluded.floor_pct, guids=excluded.guids,
+                   message=excluded.message""",
             (instrument, interval, ts, delta_pct, z_score, floor_pct,
-             "\n".join(guids), datetime.now(timezone.utc).isoformat()),
+             "\n".join(guids), datetime.now(timezone.utc).isoformat(), message),
         )
+
+
+def recent_pulses(n: int) -> list[dict]:
+    with _connection() as conn:
+        rows = conn.execute(
+            """SELECT instrument, ts, created_at, message, guids FROM market_pulse
+               WHERE message IS NOT NULL ORDER BY created_at DESC LIMIT ?""",
+            (n,),
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def latest_daily_date(alias: str) -> date | None:
