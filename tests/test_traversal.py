@@ -39,8 +39,30 @@ def _link(anchor, name, impact, mentions=10, outgoing=True, type="IMPACTS", labe
 
 
 def _ego(rings, **kw):
-    with patch.object(traversal, "_links", side_effect=rings) as links:
+    with patch.object(traversal, "_links", side_effect=rings) as links, \
+         patch.object(traversal, "canonical_of", side_effect=lambda name: name):
         return traversal.get_ego_graph("nvidia", 7, **kw), links
+
+
+def test_a_lookup_by_alias_runs_on_the_canonical_name():
+    driver = MagicMock()
+    session = driver.session.return_value.__enter__.return_value
+    session.run.side_effect = [[{"name": "Samsung Electronics"}], []]
+    with patch.object(traversal, "get_driver", return_value=driver):
+        traversal.get_influence_chain("삼성전자")
+
+    (resolve, _), (chains, _) = session.run.call_args_list
+    assert "any(alias IN coalesce(e.aliases, []) WHERE toLower(alias) = toLower($name))" in resolve[0]
+    assert "ORDER BY toLower(e.canonical_name) = toLower($name) DESC" in resolve[0]
+    assert session.run.call_args_list[0].kwargs == {"name": "삼성전자"}
+    assert session.run.call_args_list[1].kwargs == {"name": "Samsung Electronics"}
+
+
+def test_an_unknown_name_is_looked_up_as_given():
+    driver = MagicMock()
+    driver.session.return_value.__enter__.return_value.run.return_value = []
+    with patch.object(traversal, "get_driver", return_value=driver):
+        assert traversal.canonical_of("없는 회사") == "없는 회사"
 
 
 def test_ego_graph_attaches_second_ring_entities_to_their_strongest_parent():
