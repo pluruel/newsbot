@@ -57,6 +57,7 @@ All bodies are JSON. Errors are `{ "error": "..." }` with 400 (bad input), 403 (
 | POST | `/threads/{id}/messages` | Send a question. Body: `{ "text": "..." }`. Response is an SSE stream (below). 409 while an answer for this thread is in flight. |
 | POST | `/threads/{id}/cancel` | Cancel the in-flight answer. 202, or 404 when nothing is running. |
 | POST | `/threads/{id}/rewind` | Hide a question and everything after it (the rows stay in the database with `visible = 0`). Body: `{ "message_id": "<id of a user message>" }`. Returns `{ "text", "removed" }` — `text` is the dropped question, for putting back in the input box. The next question starts a new session seeded from what is left. 400 unless the id is a user message of this thread; 409 while the thread is answering or compacting. |
+| GET | `/memories` | Long-term memory written by the starred thread and by compaction, oldest first: `id`, `content`, `ts`. Read-only. |
 
 A thread is the client's only handle on a conversation. The server decides which Claude session backs it and may rotate sessions behind one thread. The client never sees or sends a Claude session id.
 

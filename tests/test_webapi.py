@@ -483,6 +483,18 @@ def test_rewind_rejects_bad_input(client):
                        json={"message_id": question["id"]}).status_code == 409
 
 
+def test_memories_are_listed_oldest_first(client):
+    assert client.get("/memories").json() == []
+    conv.add_memory("app:t1", "금리는 실질금리 기준으로 본다")
+    conv.add_memory("app:t1", "반도체는 수출 규제를 먼저 확인한다")
+
+    listed = client.get("/memories").json()
+
+    assert [m["content"] for m in listed] == [
+        "금리는 실질금리 기준으로 본다", "반도체는 수출 규제를 먼저 확인한다"]
+    assert set(listed[0]) == {"id", "content", "ts"}
+
+
 def _idle_starred_thread(client, *, context_tokens, idle_hours):
     thread_id = client.post("/threads").json()["id"]
     client.patch(f"/threads/{thread_id}", json={"starred": True})

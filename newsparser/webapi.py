@@ -162,6 +162,11 @@ async def rewind_thread(request: Request) -> JSONResponse:
     return JSONResponse({"text": target["content"], "removed": len(removed)})
 
 
+def list_memories(request: Request) -> JSONResponse:
+    return JSONResponse([{"id": m["id"], "content": m["content"], "ts": m["ts"]}
+                         for m in conv.list_memories()])
+
+
 async def _compact_if_idle() -> None:
     thread = threads.starred()
     session = sessions.for_thread(thread["id"]) if thread else None
@@ -495,6 +500,7 @@ ROUTES = [
     Route("/threads/{thread_id}/messages", post_message, methods=["POST"]),
     Route("/threads/{thread_id}/cancel", cancel_answer, methods=["POST"]),
     Route("/threads/{thread_id}/rewind", rewind_thread, methods=["POST"]),
+    Route("/memories", list_memories),
     Route("/reports", list_reports),
     Route("/reports/{category}/{slot}", get_report),
     Route("/graph/overview", graph_overview),
