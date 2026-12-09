@@ -21,7 +21,7 @@ from newsparser.market import snapshot as market_snapshot
 from newsparser.market import store as market_store
 from newsparser.prompts import system_prompt
 from newsparser.scheduler.reports import previous_report
-from newsparser.scripts import apply_graph
+from newsparser.scripts import apply_graph, fetch_market_daily
 from newsparser.store.sqlite import (
     article_ts,
     get_failing_feeds,
@@ -371,6 +371,11 @@ def _run_for_category(slot: str, category: str, workspace: Path) -> None:
     # still mark the whole batch processed — fail before that, articles stay pending.
     if not input_path.exists():
         raise ClaudeError(f"input file missing after build ({input_path})")
+
+    try:
+        fetch_market_daily.main()
+    except Exception as exc:
+        logger.warning("[%s] market refresh failed: %s", category, exc)
 
     # Prepend a market snapshot block to the input file so Claude sees it first.
     try:

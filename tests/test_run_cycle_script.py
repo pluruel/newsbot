@@ -42,6 +42,12 @@ SAMPLE_REPORT = """\
 
 
 @pytest.fixture(autouse=True)
+def market_refresh():
+    with patch("newsparser.scripts.run_cycle.fetch_market_daily.main") as m:
+        yield m
+
+
+@pytest.fixture(autouse=True)
 def apply_mock():
     """Keep every test off Neo4j: the report is applied in-process now."""
     with patch("newsparser.scripts.run_cycle.apply_graph.apply",
@@ -683,6 +689,61 @@ def test_snapshot_block_prepended_to_input(tmp_path, monkeypatch):
     snap_idx = text.find("## 시장 스냅샷")
     art_idx = text.find("Collected Articles")
     assert 0 <= snap_idx < art_idx
+
+
+def test_snapshot_uses_bars_refreshed_just_before_it(tmp_path, monkeypatch, market_refresh):
+    monkeypatch.setenv("MARKET_DB_PATH", str(tmp_path / "market.db"))
+    from newsparser.store.sqlite import insert_article
+    from newsparser.market import store as market_store
+    import newsparser.scripts.run_cycle as run_cycle
+
+    market_store.init_market_db()
+    market_store.upsert_daily([
+        {"instrument": "TNX", "date": day, "open": close, "high": close, "low": close,
+         "close": close, "volume": 0}
+        for day, close in (("2026-12-07", 4.98), ("2026-12-08", 5.004))
+    ])
+    market_refresh.side_effect = lambda: market_store.upsert_daily([
+        {"instrument": "TNX", "date": "2026-12-09", "open": 4.937, "high": 4.937, "low": 4.937,
+         "close": 4.937, "volume": 0}])
+    insert_article("g1", "Bloomberg", "T", "https://x.com/1", None, "body", category="markets")
+    prompts: list[str] = []
+
+    def fake_ask_claude(prompt, system, **kw):
+        prompts.append(prompt)
+        return "사이클 OK\n## Graph updates\n"
+
+    with patch.object(run_cycle, "ask_claude", side_effect=fake_ask_claude), \
+         patch.object(run_cycle, "send_long_message"):
+        run_cycle.main("2026-12-10-06")
+
+    assert "## 시장 스냅샷 (2026-12-09 기준 종가)" in prompts[0]
+    assert "| 미 10Y | 4.94% | -0.07 |" in prompts[0]
+
+
+def test_failed_market_refresh_falls_back_to_stored_bars(tmp_path, monkeypatch, market_refresh):
+    monkeypatch.setenv("MARKET_DB_PATH", str(tmp_path / "market.db"))
+    from newsparser.store.sqlite import insert_article
+    from newsparser.market import store as market_store
+    import newsparser.scripts.run_cycle as run_cycle
+
+    market_store.init_market_db()
+    market_store.upsert_daily([
+        {"instrument": "TNX", "date": "2026-12-08", "open": 5.004, "high": 5.004, "low": 5.004,
+         "close": 5.004, "volume": 0}])
+    market_refresh.side_effect = RuntimeError("yfinance down")
+    insert_article("g1", "Bloomberg", "T", "https://x.com/1", None, "body", category="markets")
+    prompts: list[str] = []
+
+    def fake_ask_claude(prompt, system, **kw):
+        prompts.append(prompt)
+        return "사이클 OK\n## Graph updates\n"
+
+    with patch.object(run_cycle, "ask_claude", side_effect=fake_ask_claude), \
+         patch.object(run_cycle, "send_long_message"):
+        run_cycle.main("2026-12-10-06")
+
+    assert "## 시장 스냅샷 (2026-12-08 기준 종가)" in prompts[0]
 
 
 # --- backlog wedge regression -------------------------------------------------

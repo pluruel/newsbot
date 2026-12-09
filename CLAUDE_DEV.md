@@ -185,7 +185,13 @@ Gotchas that bite, none obvious from the file tree:
 
 Two resolutions, two writers, one table:
 
-- **Daily bars** — `market_daily`, written by the `market_daily` cron bot (07:30 KST).
+- **Daily bars** — `market_daily`, written by the `market_daily` cron bot (07:30 KST) and
+  refreshed by every cycle right before it builds its market snapshot: the 06:00 KST cycle
+  starts at the US close, an hour and a half before the cron, and used to report the session
+  before it. `fetch_daily` leaves out the bar of an exchange session that is still open
+  (`_SESSION_CLOSE` in `fetcher.py`), so a stored index bar is always a close and a mid-day
+  cycle never reports a live price as one. FX and DXY trade round the clock and keep their
+  in-progress bar.
 - **Intraday bars** — `market_intraday`, keyed `(instrument, interval, ts)`. The `interval`
   column is load-bearing: it was added when 15m bars arrived because the old
   `(instrument, ts)` key silently merged resolutions, which would make `annotate.py`'s ±60m
