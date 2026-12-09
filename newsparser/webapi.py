@@ -235,15 +235,31 @@ def get_messages(request: Request) -> JSONResponse:
         chat_id = threads.chat_id_for(thread_id) if threads.get(thread_id) else None
     if not chat_id:
         return JSONResponse({"error": "thread not found"}, 404)
-    rows = conv.get_recent_messages(
-        chat_id, _clamp(request.query_params.get("n"), 500, 5000), kinds=None)
+    n = _clamp(request.query_params.get("n"), 500, 5000)
+    rows = conv.get_recent_messages(chat_id, n, kinds=None)
     metas = [r["meta"] if isinstance(r["meta"], dict) else {} for r in rows]
-    refs = _with_article_details([meta.get("refs", []) for meta in metas])
-    return JSONResponse([
+    messages = [
         {"id": r["id"], "role": r["role"], "content": r["content"], "ts": r["ts"],
-         "kind": r["kind"], "refs": message_refs, "tools": meta.get("tools", [])}
-        for r, meta, message_refs in zip(rows, metas, refs)
-    ])
+         "kind": r["kind"], "refs": meta.get("refs", []), "tools": meta.get("tools", [])}
+        for r, meta in zip(rows, metas)
+    ]
+    if thread_id == TELEGRAM_THREAD:
+        messages += [
+            {"id": f"alert-{a['id']}", "role": "assistant", "content": a["message"],
+             "ts": a["sent_at"], "kind": a["kind"], "tools": [],
+             "refs": [{"type": "article", "url": url} for url in a["urls"]]}
+            for a in article_store.recent_alerts(n)
+        ] + [
+            {"id": f"pulse-{p['instrument']}-{p['ts']}", "role": "assistant",
+             "content": p["message"], "ts": p["created_at"], "kind": "pulse", "tools": [],
+             "refs": [{"type": "article", "url": url}
+                      for url in article_store.article_urls(
+                          [g for g in (p["guids"] or "").split("\n") if g])]}
+            for p in market_store.recent_pulses(n)
+        ]
+        messages = sorted(messages, key=lambda m: m["ts"])[-n:]
+    refs = _with_article_details([m["refs"] for m in messages])
+    return JSONResponse([{**m, "refs": message_refs} for m, message_refs in zip(messages, refs)])
 
 
 async def post_message(request: Request):

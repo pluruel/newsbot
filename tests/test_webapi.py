@@ -116,6 +116,38 @@ def test_telegram_thread_is_read_only(client):
     assert client.post("/threads/telegram/messages", json={"text": "hi"}).status_code == 403
 
 
+def test_telegram_thread_shows_alerts_between_the_chat_turns(client):
+    article_store.insert_article("g1", "Reuters", "Fed cuts", "https://example.com/fed", None, "b")
+    conv.add_message("4242", "user", "질문", ts="2026-12-10T01:00:00+00:00")
+    conv.add_message("4242", "assistant", "답", ts="2026-12-10T05:00:00+00:00")
+    with patch.object(article_store, "datetime") as clock:
+        clock.now.return_value = datetime.fromisoformat("2026-12-10T02:00:00+00:00")
+        alert_id = article_store.record_alert(
+            "breaking", [{"guid": "g1", "category": "markets"}], "⚡ Breaking (Reuters)\nFed cuts")
+    with patch.object(market_store, "datetime") as clock:
+        clock.now.return_value = datetime.fromisoformat("2026-12-10T03:00:00+00:00")
+        market_store.record_pulse(
+            instrument="TNX", interval="15m", ts="2026-12-10T02:45:00+00:00", delta_pct=-1.2,
+            z_score=4.0, floor_pct=0.3, guids=["g1"], message="📉 미 10Y 15분 -0.06%p")
+
+    messages = client.get("/threads/telegram/messages").json()
+
+    assert [(m["kind"], m["content"].splitlines()[0]) for m in messages] == [
+        ("chat", "질문"), ("breaking", "⚡ Breaking (Reuters)"),
+        ("pulse", "📉 미 10Y 15분 -0.06%p"), ("chat", "답")]
+    assert messages[1]["id"] == f"alert-{alert_id}" and messages[1]["role"] == "assistant"
+    assert [r["title"] for m in messages[1:3] for r in m["refs"]] == ["Fed cuts", "Fed cuts"]
+    assert [m["kind"] for m in client.get("/threads/telegram/messages?n=2").json()] == [
+        "pulse", "chat"]
+
+
+def test_app_threads_do_not_show_alerts(client):
+    article_store.record_alert("spike", [], "📈 Volume spike: Reuters")
+    thread_id = client.post("/threads").json()["id"]
+
+    assert client.get(f"/threads/{thread_id}/messages").json() == []
+
+
 def test_unknown_thread_is_404(client):
     assert client.get("/threads/nope/messages").status_code == 404
     assert client.post("/threads/nope/messages", json={"text": "hi"}).status_code == 404

@@ -140,6 +140,7 @@ def test_check_records_and_builds_message():
     assert len(msgs) == 1
     assert "KOSPI" in msgs[0]
     assert "연관 헤드라인 없음" in msgs[0]
+    assert [p["message"] for p in store.recent_pulses(5)] == msgs
     # A second pass must stay silent even though the bar is unchanged.
     with patch.object(pulse, "refresh", return_value=0):
         assert pulse.check(aliases=["KOSPI"], now=NOW) == []

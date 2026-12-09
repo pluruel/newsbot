@@ -153,6 +153,36 @@ def test_record_pulse_roundtrip_and_dedup():
     assert rows == [(-1.4, "c")]
 
 
+def test_recent_pulses_carry_the_sent_message_newest_first():
+    store.record_pulse(instrument="KOSPI", interval="15m", ts="2026-07-28T05:45:00+00:00",
+                       delta_pct=-1.3, z_score=3.4, floor_pct=1.5, guids=["a"], message="첫 알림")
+    store.record_pulse(instrument="SPX", interval="15m", ts="2026-07-28T14:00:00+00:00",
+                       delta_pct=1.1, z_score=3.1, floor_pct=0.4, message="둘째 알림")
+    store.record_pulse(instrument="NDX", interval="15m", ts="2026-07-28T14:15:00+00:00",
+                       delta_pct=1.1, z_score=3.1, floor_pct=0.4)
+
+    assert [(p["instrument"], p["message"], p["guids"]) for p in store.recent_pulses(5)] == [
+        ("SPX", "둘째 알림", ""), ("KOSPI", "첫 알림", "a")]
+    assert [p["instrument"] for p in store.recent_pulses(1)] == ["SPX"]
+
+
+def test_init_adds_the_message_column_to_an_existing_pulse_table(tmp_path, monkeypatch):
+    path = str(tmp_path / "old.db")
+    monkeypatch.setenv("MARKET_DB_PATH", path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("""CREATE TABLE market_pulse (
+            instrument TEXT NOT NULL, interval TEXT NOT NULL, ts TEXT NOT NULL,
+            delta_pct REAL NOT NULL, z_score REAL, floor_pct REAL, guids TEXT,
+            created_at TEXT NOT NULL, PRIMARY KEY (instrument, interval, ts))""")
+        conn.execute("INSERT INTO market_pulse VALUES ('KOSPI', '15m', 't', -1.3, 3.4, 1.5, '', 'c')")
+
+    store.init_market_db()
+    store.init_market_db()
+
+    assert store.pulse_exists("KOSPI", "15m", "t")
+    assert store.recent_pulses(5) == []
+
+
 def test_pulse_is_scoped_by_interval():
     ts = "2026-07-28T05:45:00+00:00"
     store.record_pulse(instrument="KOSPI", interval="15m", ts=ts, delta_pct=-1.3,

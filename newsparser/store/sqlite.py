@@ -384,6 +384,28 @@ def record_alert(kind: str, articles: list[dict], message: str) -> int:
                              [a["guid"] for a in articles])
 
 
+def recent_alerts(n: int) -> list[dict]:
+    with _connection() as conn:
+        alerts = [dict(r) for r in conn.execute(
+            "SELECT id, kind, sent_at, message FROM alerts WHERE message IS NOT NULL "
+            "ORDER BY sent_at DESC LIMIT ?", (n,)).fetchall()]
+        for alert in alerts:
+            alert["urls"] = [r[0] for r in conn.execute(
+                """SELECT p.url FROM alert_articles aa
+                   JOIN pending_articles p ON p.guid = aa.guid
+                   WHERE aa.alert_id = ? ORDER BY p.fetched_at""", (alert["id"],))]
+    return alerts
+
+
+def article_urls(guids: list[str]) -> list[str]:
+    if not guids:
+        return []
+    with _connection() as conn:
+        return [r[0] for r in conn.execute(
+            f"SELECT url FROM pending_articles WHERE guid IN ({','.join('?' * len(guids))}) "
+            "ORDER BY fetched_at", guids)]
+
+
 def get_alerted_guids(guids: list[str], kind: str) -> set[str]:
     """Subset of guids already carried by an alert of this kind."""
     if not guids:

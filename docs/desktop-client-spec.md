@@ -66,6 +66,8 @@ After every stored answer the server replaces the title with a one-line Haiku su
 
 The Telegram chat is one read-only thread with id `telegram` (posting to it returns 403). `kind` is `chat` for normal turns and `admin` for workspace edits; the client may hide `admin`.
 
+The Telegram thread also carries the alerts the poller pushed to Telegram, in time order with the chat turns: `kind` `breaking`, `spike` or `pulse`, `role` `assistant`, `content` the text that was sent, `refs` the alert's articles. Their ids start with `alert-` or `pulse-`. Pulse alerts sent before this was added are not listed.
+
 A message containing a YouTube link is summarised by Gemini, as in Telegram. That stream carries only `final` (or `error`), and it cannot be cancelled. `model` and `effort` are ignored for it.
 
 ### SSE events for an answer

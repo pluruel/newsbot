@@ -316,14 +316,16 @@ def check(aliases: list[str] | None = None, now: datetime | None = None) -> list
                 DISPLAY.get(alias, alias), f"{INTERVAL_MINUTES}분", delta,
                 _window_label(bar_start), headlines.candidates(bar_start, now=now),
             )
+            message = build_message(hit, picks)
             store.record_pulse(
                 instrument=alias, interval=INTERVAL, ts=hit["ts"],
                 delta_pct=hit["delta_pct"], z_score=hit["z_score"],
                 floor_pct=hit["floor_pct"], guids=[a["guid"] for a in picks],
+                message=message,
             )
             logger.info("pulse: %s %s delta=%.3f%% z=%.2f picks=%d",
                         alias, hit["ts"], hit["delta_pct"], hit["z_score"], len(picks))
-            messages.append(build_message(hit, picks))
+            messages.append(message)
         except Exception as exc:
             logger.warning("pulse check failed for %s: %s", alias, exc)
     return messages
