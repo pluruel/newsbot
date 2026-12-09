@@ -55,14 +55,14 @@ All bodies are JSON. Errors are `{ "error": "..." }` with 400 (bad input), 403 (
 | DELETE | `/threads/{id}` | Delete an app thread with its messages; its sessions are closed. Returns `{}`. 409 while an answer for this thread is in flight. |
 | GET | `/threads/{id}/messages?n=` | Latest `n` messages (default 500), oldest first: `id`, `role`, `content`, `ts`, `kind`, `refs`, `tools`. |
 | POST | `/threads/{id}/messages` | Send a question. Body: `{ "text": "...", "model": "...", "effort": "..." }`; `model` and `effort` are optional and apply to this answer only, defaulting to `default_model` and `default_effort` of `/answer-options`. Response is an SSE stream (below). 400 for a model or effort not listed there. 409 while an answer for this thread is in flight. |
-| GET | `/answer-options` | What a question may be answered with: `{ "models": [{ "id", "label" }], "efforts": [...], "default_model", "default_effort" }`. |
+| GET | `/answer-options` | What a question may be answered with: `{ "models": [{ "id", "label" }], "efforts": [...], "default_model", "default_effort", "claude_code_version" }`. `claude_code_version` is the server's `claude` CLI version, read on each request, or `null` when it cannot be read. |
 | POST | `/threads/{id}/cancel` | Cancel the in-flight answer. 202, or 404 when nothing is running. |
 | POST | `/threads/{id}/rewind` | Hide a question and everything after it (the rows stay in the database with `visible = 0`). Body: `{ "message_id": "<id of a user message>" }`. Returns `{ "text", "removed" }` — `text` is the dropped question, for putting back in the input box. The next question starts a new session seeded from what is left. 400 unless the id is a user message of this thread; 409 while the thread is answering or compacting. |
 | GET | `/memories` | Long-term memory written by the starred thread and by compaction, oldest first: `id`, `content`, `ts`. Read-only. |
 
 A thread is the client's only handle on a conversation. The server decides which Claude session backs it and may rotate sessions behind one thread. The client never sees or sends a Claude session id.
 
-After every stored answer the server replaces the title with a one-line Haiku summary of the latest question, before `final` is sent. A thread renamed with `PATCH` keeps its name; auto-titling stops for it.
+After every stored answer the server replaces the title with a one-line Haiku summary of the latest question, before `final` is sent. A thread renamed with `PATCH` keeps its name; auto-titling stops for it. The starred thread also keeps its title while it is starred.
 
 The Telegram chat is one read-only thread with id `telegram` (posting to it returns 403). `kind` is `chat` for normal turns and `admin` for workspace edits; the client may hide `admin`.
 

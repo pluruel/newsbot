@@ -70,6 +70,15 @@ def _claude_bin() -> str:
     return os.environ.get("CLAUDE_BIN", "claude")
 
 
+def claude_version() -> str | None:
+    try:
+        done = subprocess.run([_claude_bin(), "--version"], capture_output=True, text=True,
+                              timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.split()[0] if done.returncode == 0 and done.stdout.strip() else None
+
+
 class _Run:
     # `cancel` is a callable rather than a Popen so API calls (no process) can
     # register too — kill_job() just invokes it, whatever it tears down.

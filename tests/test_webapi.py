@@ -187,7 +187,9 @@ def test_unknown_model_or_effort_is_400(client, choice):
 
 
 def test_answer_options_list_the_choices_and_defaults(client):
-    options = client.get("/answer-options").json()
+    with patch.object(runner, "claude_version", return_value="2.1.337"):
+        options = client.get("/answer-options").json()
+    assert options["claude_code_version"] == "2.1.337"
     assert options["models"][0] == {"id": "claude-opus-5-5", "label": "Opus 5.5"}
     assert options["default_model"] in [m["id"] for m in options["models"]]
     assert options["efforts"] == ["low", "medium", "high", "xhigh", "max"]
@@ -330,6 +332,23 @@ def test_renamed_thread_keeps_its_name(client):
     claude.assert_called_once()
     haiku.assert_not_called()
     assert [t["title"] for t in client.get("/threads").json() if t["id"] == thread_id] == ["내 이름"]
+
+
+def test_starred_thread_keeps_its_title(client):
+    thread_id = client.post("/threads").json()["id"]
+
+    with _claude(_answers("s1")):
+        _ask(client, thread_id, "첫 질문")
+        title = threads.get(thread_id)["title"]
+        client.patch(f"/threads/{thread_id}", json={"starred": True})
+        with patch.object(tracker, "ask_haiku") as haiku:
+            _ask(client, thread_id, "후속 질문")
+        haiku.assert_not_called()
+        client.patch(f"/threads/{thread_id}", json={"starred": False})
+        _ask(client, thread_id, "별표 해제 뒤 질문")
+
+    assert title == "제목: 최신 질문: 첫 질문"
+    assert threads.get(thread_id)["title"] == "제목: 최신 질문: 별표 해제 뒤 질문"
 
 
 def test_rename_rejects_bad_input(client):

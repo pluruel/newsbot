@@ -168,6 +168,7 @@ def answer_options(request: Request) -> JSONResponse:
         "efforts": list(tracker.TRACKER_EFFORTS),
         "default_model": tracker.TRACKER_MODEL,
         "default_effort": tracker.THREAD_EFFORT,
+        "claude_code_version": runner.claude_version(),
     })
 
 
@@ -300,7 +301,7 @@ def _run_tagged(tag: int, fn, *args, **kwargs):
 async def _answer(thread: dict, text: str, run: _Run, emit, model: str, effort: str) -> None:
     thread_id = thread["id"]
     chat_id = threads.chat_id_for(thread_id)
-    title = None if thread["renamed"] else asyncio.create_task(
+    title = None if thread["renamed"] or thread["starred"] else asyncio.create_task(
         asyncio.to_thread(tracker.thread_title, thread["title"], text))
     tool_calls: list[tuple[str, dict]] = []
     tool_log: list[dict] = []
