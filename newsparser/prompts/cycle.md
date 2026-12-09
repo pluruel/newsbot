@@ -100,6 +100,13 @@
 유효 Label: Company, Person, Institution, Event, Indicator, Market, Sector, Policy
 유효 Predicate: INFLUENCES, MEMBER_OF, COMPETES_WITH, ANNOUNCED, IMPACTS, CONTRADICTS, FOLLOWS_UP
 
+Company canonical_name 규칙: 회사 이름은 기사 언어와 관계없이 **영어 공식 표기 하나로** 쓴다 —
+예: `Samsung Electronics`, `SK hynix`, `Hyundai Motor`, `Nvidia` (O), `삼성전자`, `SK하이닉스`,
+`현대차`, `엔비디아` (X). 기사에 나온 한글 이름·약칭·티커는 `aliases`에 넣는다
+(예: `aliases: [삼성전자, 삼성, 005930]`). 영어 공식 표기를 확신할 수 없는 회사만 기사 표기를
+그대로 쓰고, 로마자 표기를 지어내지 않는다. Relations의 subject/object와 다이제스트의 `엔티티:`
+줄에도 같은 canonical_name을 쓴다. 헤드라인과 본문 문장은 지금처럼 한국어 표기로 쓴다.
+
 Event canonical_name 규칙: `{핵심 주체} {핵심 행위 명사} {날짜}` 한 가지 꼴로만 짓는다.
 조사·수식어·서술형 금지, 대표 동사 하나로 통일(발표/공개/배포/출시 중 하나만).
 날짜는 **연-월(`YYYY-MM`)을 기본**으로 한다 — 방문·정상회담·협상·회의처럼 여러 날

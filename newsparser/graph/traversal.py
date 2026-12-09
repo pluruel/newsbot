@@ -6,9 +6,24 @@ OVERVIEW_NODES = 40
 OVERVIEW_EDGES = 80
 
 
+def canonical_of(name: str) -> str:
+    with get_driver().session() as session:
+        rows = list(session.run(
+            "MATCH (e) WHERE e.canonical_name IS NOT NULL "
+            "AND (toLower(e.canonical_name) = toLower($name) "
+            "  OR any(alias IN coalesce(e.aliases, []) WHERE toLower(alias) = toLower($name))) "
+            "RETURN e.canonical_name AS name "
+            "ORDER BY toLower(e.canonical_name) = toLower($name) DESC, e.mention_count DESC "
+            "LIMIT 1",
+            name=name,
+        ))
+    return rows[0]["name"] if rows else name
+
+
 def get_context(entity_name: str, days: int = 7, category: str | None = None) -> list[dict]:
     """Return neighbors within 2 hops updated within last N days, nearest first.
     If category is set, only neighbors in that category."""
+    entity_name = canonical_of(entity_name)
     cypher = (
         "MATCH path = (e)-[*1..2]-(related) "
         "WHERE toLower(e.canonical_name) = toLower($name) "
@@ -53,6 +68,7 @@ def _links(anchors: list[str], days: int, category: str | None) -> list[dict]:
 
 
 def get_ego_graph(entity_name: str, days: int = 7, category: str | None = None) -> dict:
+    entity_name = canonical_of(entity_name)
     center = entity_name.lower()
     display: dict[str, str] = {}
     neighbors: list[dict] = []
@@ -114,6 +130,7 @@ def get_overview(days: int = 7, category: str | None = None) -> dict:
 def get_influence_chain(entity_name: str, category: str | None = None) -> list[dict]:
     """Return distinct influence chains up to 3 hops, shortest then most recent
     first. If category is set, every hop must match."""
+    entity_name = canonical_of(entity_name)
     cypher = (
         "MATCH path = (e)-[:IMPACTS|INFLUENCES*1..3]->(target) "
         "WHERE toLower(e.canonical_name) = toLower($name) "
