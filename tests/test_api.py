@@ -81,7 +81,7 @@ def test_ask_claude_returns_text_and_passes_params(fake_client):
     fake_client.final = _msg("end_turn", "리포트 본문")
     assert api.ask_claude("u", "sys", timeout=10) == "리포트 본문"
     kw = fake_client.last_kwargs
-    assert kw["model"] == "claude-sonnet-5" and kw["max_tokens"] == 64000
+    assert kw["model"] == "claude-sonnet-5-5" and kw["max_tokens"] == 64000
     assert kw["thinking"] == {"type": "adaptive"}
     assert kw["output_config"]["effort"] == "high"
     assert kw["system"] == "sys"

@@ -70,6 +70,15 @@ def _claude_bin() -> str:
     return os.environ.get("CLAUDE_BIN", "claude")
 
 
+def claude_version() -> str | None:
+    try:
+        done = subprocess.run([_claude_bin(), "--version"], capture_output=True, text=True,
+                              timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.split()[0] if done.returncode == 0 and done.stdout.strip() else None
+
+
 class _Run:
     # `cancel` is a callable rather than a Popen so API calls (no process) can
     # register too — kill_job() just invokes it, whatever it tears down.
@@ -238,11 +247,14 @@ def _build_cmd(
     resume: str | None,
     partial_messages: bool = False,
     disallowed_tools: list[str] | None = None,
+    effort: str | None = None,
 ) -> list[str]:
     # stream-json (with -p it requires --verbose) so progress is observable while
     # the run is in flight; the final "result" event carries text + usage/cost.
     cmd = [_claude_bin(), "-p", prompt, "--output-format", "stream-json", "--verbose",
            "--model", model]
+    if effort is not None:
+        cmd += ["--effort", effort]
     if mcp_config is not None:
         cmd += ["--mcp-config", mcp_config]
     if system_prompt is not None:
@@ -365,7 +377,7 @@ def run_claude_turn(
     prompt: str,
     timeout: int = 1500,
     mcp_config: str | None = None,
-    model: str = "claude-sonnet-5",
+    model: str = "claude-sonnet-5-5",
     system_prompt: str | None = None,
     append_system_prompt: str | None = None,
     allowed_tools: list[str] | None = None,
@@ -374,10 +386,12 @@ def run_claude_turn(
     on_event: Callable[[dict], None] | None = None,
     disallowed_tools: list[str] | None = None,
     env: dict[str, str] | None = None,
+    effort: str | None = None,
 ) -> ClaudeTurn:
     cmd = _build_cmd(prompt, mcp_config, model, system_prompt, append_system_prompt,
                      allowed_tools, permission_mode, resume,
-                     partial_messages=on_event is not None, disallowed_tools=disallowed_tools)
+                     partial_messages=on_event is not None, disallowed_tools=disallowed_tools,
+                     effort=effort)
     event, context_tokens, cache_ttl_seconds = _run_stream(cmd, timeout, prompt, on_event, env)
     return ClaudeTurn(event.get("result", ""), event.get("session_id"), context_tokens,
                       cache_ttl_seconds)
@@ -387,7 +401,7 @@ def run_claude(
     prompt: str,
     timeout: int = 1500,
     mcp_config: str | None = None,
-    model: str = "claude-sonnet-5",
+    model: str = "claude-sonnet-5-5",
     system_prompt: str | None = None,
     append_system_prompt: str | None = None,
     allowed_tools: list[str] | None = None,

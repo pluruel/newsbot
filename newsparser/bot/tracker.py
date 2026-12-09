@@ -74,7 +74,14 @@ _KST = ZoneInfo("Asia/Seoul")
 
 _MCP_CONFIG = Path(__file__).parent.parent.parent / "mcp.json"
 
-TRACKER_MODEL = "claude-opus-5"
+TRACKER_MODEL = "claude-opus-5-5"
+TRACKER_MODELS = {
+    TRACKER_MODEL: "Opus 5.5",
+    "claude-sonnet-5-5": "Sonnet 5.5",
+    "claude-haiku-5-5": "Haiku 5.5",
+}
+THREAD_EFFORT = "medium"
+TRACKER_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 _ADMIN_MARKERS = (
     "interests_tech.md updated",
@@ -306,6 +313,8 @@ def run_tracker(
     reply_to_telegram_id: int | None = None,
     reply_to_text: str | None = None,
     on_event: Callable[[dict], None] | None = None,
+    model: str = TRACKER_MODEL,
+    effort: str | None = None,
 ) -> str:
     """Resolve a user query using Claude with MCP tools."""
     history = load_history(chat_id)
@@ -322,7 +331,8 @@ def run_tracker(
             if session["status"] == "open":
                 try:
                     return _answer(chat_id, query, category_hint, thread_id, telegram_message_id,
-                                   resume=session["id"], on_event=on_event)
+                                   resume=session["id"], on_event=on_event,
+                                   model=model, effort=effort)
                 except ClaudeSessionMissing:
                     logger.warning("session %s is gone — starting a new one", session["id"])
     if session is not None:
@@ -334,7 +344,8 @@ def run_tracker(
             session = sessions.get(session["id"])
         seed = _handoff(session)
     return _answer(chat_id, query, category_hint, thread_id, telegram_message_id,
-                   seed=seed, parent=session, on_event=on_event)
+                   seed=seed, parent=session, on_event=on_event,
+                   model=model, effort=effort)
 
 
 def _answer(
@@ -348,6 +359,8 @@ def _answer(
     seed: str = "",
     parent: dict | None = None,
     on_event: Callable[[dict], None] | None = None,
+    model: str = TRACKER_MODEL,
+    effort: str | None = None,
 ) -> str:
     since = datetime.now(timezone.utc) - timedelta(hours=SESSION_WINDOW_HOURS)
     loose = _extract_pairs(conv.get_unattached_messages(chat_id, since.isoformat()))
@@ -388,7 +401,8 @@ def _answer(
     turn = run_claude_turn(
         prompt,
         mcp_config=str(_MCP_CONFIG),
-        model=TRACKER_MODEL,
+        model=model,
+        effort=effort,
         append_system_prompt=SYSTEM_PROMPT + _KIND_PROMPTS.get(kind, ""),
         allowed_tools=["mcp__newsparser", "Read", "Edit", "Write", "Grep", "Glob"],
         disallowed_tools=_DISALLOWED_TOOLS[kind],

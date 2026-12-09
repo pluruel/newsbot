@@ -161,6 +161,41 @@ def test_answer_streams_tool_delta_and_final_then_is_stored(client, workspace):
     assert threads.get(thread_id)["title"] == "제목: 최신 질문: 엔비디아 어때?"
 
 
+def test_answer_runs_on_the_chosen_model_and_effort(client):
+    thread_id = client.post("/threads").json()["id"]
+
+    def fake(prompt, **kw):
+        return runner.ClaudeTurn(text="답", session_id="s1", context_tokens=10)
+
+    with _claude(fake) as claude:
+        _ask(client, thread_id, "기본값")
+        response = client.post(f"/threads/{thread_id}/messages", json={
+            "text": "고른 값", "model": "claude-sonnet-5-5", "effort": "low"})
+        assert response.status_code == 200
+
+    assert [(c.kwargs["model"], c.kwargs["effort"]) for c in claude.call_args_list] == [
+        ("claude-opus-5-5", "medium"), ("claude-sonnet-5-5", "low")]
+
+
+@pytest.mark.parametrize("choice", [
+    {"model": "claude-opus-4"}, {"model": ["claude-opus-5-5"]}, {"effort": "ultra"}])
+def test_unknown_model_or_effort_is_400(client, choice):
+    thread_id = client.post("/threads").json()["id"]
+    response = client.post(f"/threads/{thread_id}/messages", json={"text": "hi", **choice})
+    assert response.status_code == 400
+    assert thread_id not in webapi._RUNS
+
+
+def test_answer_options_list_the_choices_and_defaults(client):
+    with patch.object(runner, "claude_version", return_value="2.1.337"):
+        options = client.get("/answer-options").json()
+    assert options["claude_code_version"] == "2.1.337"
+    assert options["models"][0] == {"id": "claude-opus-5-5", "label": "Opus 5.5"}
+    assert options["default_model"] in [m["id"] for m in options["models"]]
+    assert options["efforts"] == ["low", "medium", "high", "xhigh", "max"]
+    assert options["default_effort"] == "medium"
+
+
 def test_tool_calls_are_stored_with_the_text_written_before_each(client):
     thread_id = client.post("/threads").json()["id"]
 
@@ -297,6 +332,23 @@ def test_renamed_thread_keeps_its_name(client):
     claude.assert_called_once()
     haiku.assert_not_called()
     assert [t["title"] for t in client.get("/threads").json() if t["id"] == thread_id] == ["내 이름"]
+
+
+def test_starred_thread_keeps_its_title(client):
+    thread_id = client.post("/threads").json()["id"]
+
+    with _claude(_answers("s1")):
+        _ask(client, thread_id, "첫 질문")
+        title = threads.get(thread_id)["title"]
+        client.patch(f"/threads/{thread_id}", json={"starred": True})
+        with patch.object(tracker, "ask_haiku") as haiku:
+            _ask(client, thread_id, "후속 질문")
+        haiku.assert_not_called()
+        client.patch(f"/threads/{thread_id}", json={"starred": False})
+        _ask(client, thread_id, "별표 해제 뒤 질문")
+
+    assert title == "제목: 최신 질문: 첫 질문"
+    assert threads.get(thread_id)["title"] == "제목: 최신 질문: 별표 해제 뒤 질문"
 
 
 def test_rename_rejects_bad_input(client):

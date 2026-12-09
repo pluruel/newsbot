@@ -162,6 +162,16 @@ async def rewind_thread(request: Request) -> JSONResponse:
     return JSONResponse({"text": target["content"], "removed": len(removed)})
 
 
+def answer_options(request: Request) -> JSONResponse:
+    return JSONResponse({
+        "models": [{"id": id, "label": label} for id, label in tracker.TRACKER_MODELS.items()],
+        "efforts": list(tracker.TRACKER_EFFORTS),
+        "default_model": tracker.TRACKER_MODEL,
+        "default_effort": tracker.THREAD_EFFORT,
+        "claude_code_version": runner.claude_version(),
+    })
+
+
 def list_memories(request: Request) -> JSONResponse:
     return JSONResponse([{"id": m["id"], "content": m["content"], "ts": m["ts"]}
                          for m in conv.list_memories()])
@@ -243,9 +253,16 @@ async def post_message(request: Request):
     thread = threads.get(thread_id)
     if thread is None:
         return JSONResponse({"error": "thread not found"}, 404)
-    text = str((await _json_body(request)).get("text") or "").strip()
+    body = await _json_body(request)
+    text = str(body.get("text") or "").strip()
     if not text:
         return JSONResponse({"error": "text is required"}, 400)
+    model = body.get("model") or tracker.TRACKER_MODEL
+    effort = body.get("effort") or tracker.THREAD_EFFORT
+    if model not in list(tracker.TRACKER_MODELS):
+        return JSONResponse({"error": f"model must be one of {list(tracker.TRACKER_MODELS)}"}, 400)
+    if effort not in tracker.TRACKER_EFFORTS:
+        return JSONResponse({"error": f"effort must be one of {list(tracker.TRACKER_EFFORTS)}"}, 400)
     if thread_id in _RUNS:
         return JSONResponse({"error": "an answer is already in flight for this thread"}, 409)
 
@@ -257,7 +274,7 @@ async def post_message(request: Request):
     def emit(event: str, data: dict) -> None:
         loop.call_soon_threadsafe(queue.put_nowait, (event, data))
 
-    run.task = asyncio.create_task(_answer(thread, text, run, emit))
+    run.task = asyncio.create_task(_answer(thread, text, run, emit, model, effort))
     return StreamingResponse(
         _sse(queue), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -281,10 +298,10 @@ def _run_tagged(tag: int, fn, *args, **kwargs):
     return fn(*args, **kwargs)
 
 
-async def _answer(thread: dict, text: str, run: _Run, emit) -> None:
+async def _answer(thread: dict, text: str, run: _Run, emit, model: str, effort: str) -> None:
     thread_id = thread["id"]
     chat_id = threads.chat_id_for(thread_id)
-    title = None if thread["renamed"] else asyncio.create_task(
+    title = None if thread["renamed"] or thread["starred"] else asyncio.create_task(
         asyncio.to_thread(tracker.thread_title, thread["title"], text))
     tool_calls: list[tuple[str, dict]] = []
     tool_log: list[dict] = []
@@ -318,7 +335,8 @@ async def _answer(thread: dict, text: str, run: _Run, emit) -> None:
             await asyncio.to_thread(tracker.run_youtube, chat_id, text, *link)
         else:
             await asyncio.to_thread(_run_tagged, run.tag, tracker.run_tracker, chat_id, text,
-                                    thread_id=thread_id, on_event=on_event)
+                                    thread_id=thread_id, on_event=on_event,
+                                    model=model, effort=effort)
         stored = conv.get_recent_messages(chat_id, 1, kinds=None)[-1]
         refs = _refs(stored["content"], tool_calls)
         conv.set_meta(stored["id"], "refs", refs)
@@ -500,6 +518,7 @@ ROUTES = [
     Route("/threads/{thread_id}/messages", post_message, methods=["POST"]),
     Route("/threads/{thread_id}/cancel", cancel_answer, methods=["POST"]),
     Route("/threads/{thread_id}/rewind", rewind_thread, methods=["POST"]),
+    Route("/answer-options", answer_options),
     Route("/memories", list_memories),
     Route("/reports", list_reports),
     Route("/reports/{category}/{slot}", get_report),
