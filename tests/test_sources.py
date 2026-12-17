@@ -308,3 +308,68 @@ def test_poll_source_uses_updated_when_an_atom_entry_has_no_published():
         poll_source(src)
 
     assert mock_insert.call_args.args[4] == "2026-12-04T19:25:32Z"
+
+
+def test_poll_source_falls_back_to_feed_content_when_the_page_scrape_fails():
+    from unittest.mock import patch
+    from newsparser.collector.poller import poll_source
+
+    paragraphs = "".join(
+        f"<p>Paragraph {i} of the full article text carried in the feed itself.</p>"
+        for i in range(8)
+    )
+    rss = f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <item>
+      <guid>https://example.com/?p=1</guid>
+      <link>https://example.com/a</link>
+      <title>Bots outnumber humans</title>
+      <description>Short teaser.</description>
+      <content:encoded><![CDATA[{paragraphs}]]></content:encoded>
+    </item>
+  </channel>
+</rss>""".encode()
+    src = Source(name="MIT Technology Review", rss_url="https://example.com/feed/",
+                 tier="tech", paywall=False)
+
+    with patch("newsparser.collector.poller._fetch_feed", return_value=rss), \
+         patch("newsparser.collector.poller.fetch_body", return_value=None), \
+         patch("newsparser.collector.poller.is_seen", return_value=False), \
+         patch("newsparser.collector.poller.mark_seen"), \
+         patch("newsparser.collector.poller.record_feed_ok"), \
+         patch("newsparser.collector.poller.insert_article") as mock_insert:
+        poll_source(src)
+
+    body = mock_insert.call_args.args[5]
+    assert "Paragraph 7 of the full article text" in body
+    assert "<p>" not in body
+
+
+def test_poll_source_keeps_the_summary_when_scrape_fails_and_feed_has_no_content():
+    from unittest.mock import patch
+    from newsparser.collector.poller import poll_source
+
+    rss = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <guid>https://example.com/b</guid>
+      <link>https://example.com/b</link>
+      <title>Teaser only</title>
+      <description>Short teaser.</description>
+    </item>
+  </channel>
+</rss>"""
+    src = Source(name="Example", rss_url="https://example.com/feed/",
+                 tier="international", paywall=False, category="tech")
+
+    with patch("newsparser.collector.poller._fetch_feed", return_value=rss), \
+         patch("newsparser.collector.poller.fetch_body", return_value=None), \
+         patch("newsparser.collector.poller.is_seen", return_value=False), \
+         patch("newsparser.collector.poller.mark_seen"), \
+         patch("newsparser.collector.poller.record_feed_ok"), \
+         patch("newsparser.collector.poller.insert_article") as mock_insert:
+        poll_source(src)
+
+    assert mock_insert.call_args.args[5] == "Short teaser."
