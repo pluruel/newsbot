@@ -25,6 +25,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
+FALLBACK_MODEL = "gemini-3.8-flash"
 # TelegramSender truncates at 4096 chars, so an over-long summary loses its tail
 # with no error. Ask for less than that rather than relying on the model.
 _MAX_CHARS = 3000
@@ -147,25 +148,30 @@ def summarize_youtube(url: str, instruction: str = "", timeout: float = 300.0) -
     if instruction:
         ask += f"\n\n사용자 요청: {instruction}"
 
-    arguments = {
-        "model": os.environ.get("GEMINI_MODEL", DEFAULT_MODEL),
-        "input": [{"type": "text", "text": ask}, {"type": "video", "uri": url}],
-        "system_instruction": _SYSTEM_PROMPT,
-        "timeout_s": int(timeout),
-    }
-    try:
-        text = asyncio.run(_call_gemini_interact(mcp_url, token, arguments, timeout))
-    except GeminiError:
-        raise
-    except Exception as exc:
-        # The MCP client runs inside an anyio TaskGroup, so a transport error
-        # surfaces as "ExceptionGroup: unhandled errors in a TaskGroup" — useless
-        # in a Telegram reply. Report the leaf exception (e.g. ConnectError)
-        # instead.
-        leaf = exc
-        while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
-            leaf = leaf.exceptions[0]
-        raise GeminiError(f"Gemini MCP 호출 실패: {type(leaf).__name__}: {leaf}") from exc
+    primary = os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)
+    for model in dict.fromkeys((primary, FALLBACK_MODEL)):
+        arguments = {
+            "model": model,
+            "input": [{"type": "text", "text": ask}, {"type": "video", "uri": url}],
+            "system_instruction": _SYSTEM_PROMPT,
+            "timeout_s": int(timeout),
+        }
+        try:
+            text = asyncio.run(_call_gemini_interact(mcp_url, token, arguments, timeout))
+            break
+        except GeminiError as exc:
+            if model == FALLBACK_MODEL:
+                raise
+            logger.warning("Gemini %s failed, retrying with %s: %s", model, FALLBACK_MODEL, exc)
+        except Exception as exc:
+            # The MCP client runs inside an anyio TaskGroup, so a transport error
+            # surfaces as "ExceptionGroup: unhandled errors in a TaskGroup" — useless
+            # in a Telegram reply. Report the leaf exception (e.g. ConnectError)
+            # instead.
+            leaf = exc
+            while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
+                leaf = leaf.exceptions[0]
+            raise GeminiError(f"Gemini MCP 호출 실패: {type(leaf).__name__}: {leaf}") from exc
 
     text = text.strip()
     if not text:
