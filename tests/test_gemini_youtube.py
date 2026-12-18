@@ -24,16 +24,19 @@ def mcp_env(monkeypatch):
 class _FakeTransport:
     """Stands in for `_call_gemini_interact`; records (url, token, arguments)."""
 
-    def __init__(self, text="요약입니다", error=None):
+    def __init__(self, text="요약입니다", error=None, failing_models=None):
         self.calls = []
         self._text = text
         self._error = error
+        self._failing_models = failing_models
 
     async def __call__(self, url, token, arguments, timeout):
         self.calls.append(SimpleNamespace(
             url=url, token=token, arguments=arguments, timeout=timeout
         ))
-        if self._error is not None:
+        if self._error is not None and (
+            self._failing_models is None or arguments["model"] in self._failing_models
+        ):
             raise self._error
         return self._text
 
@@ -94,11 +97,40 @@ def test_model_is_overridable_by_env(monkeypatch):
 
 def test_tool_error_from_server_is_reported_as_is(monkeypatch):
     """Blocked / unreachable video: the server raises, the reason reaches the user."""
-    _install(monkeypatch, _FakeTransport(
+    transport = _install(monkeypatch, _FakeTransport(
         error=GeminiError("유튜브 분석에 실패했습니다: status=BLOCKED")
     ))
     with pytest.raises(GeminiError, match="BLOCKED"):
         gemini.summarize_youtube(_URL)
+    assert [c.arguments["model"] for c in transport.calls] == [
+        gemini.DEFAULT_MODEL, gemini.FALLBACK_MODEL
+    ]
+
+
+def test_primary_model_failure_falls_back(monkeypatch):
+    transport = _install(monkeypatch, _FakeTransport(
+        error=GeminiError("유튜브 분석에 실패했습니다: 429 RESOURCE_EXHAUSTED"),
+        failing_models={gemini.DEFAULT_MODEL},
+    ))
+    assert gemini.summarize_youtube(_URL) == "요약입니다"
+    assert [c.arguments["model"] for c in transport.calls] == [
+        gemini.DEFAULT_MODEL, gemini.FALLBACK_MODEL
+    ]
+
+
+def test_fallback_model_as_primary_is_tried_once(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", gemini.FALLBACK_MODEL)
+    transport = _install(monkeypatch, _FakeTransport(error=GeminiError("429")))
+    with pytest.raises(GeminiError):
+        gemini.summarize_youtube(_URL)
+    assert len(transport.calls) == 1
+
+
+def test_transport_error_does_not_fall_back(monkeypatch):
+    transport = _install(monkeypatch, _FakeTransport(error=ConnectionError("refused")))
+    with pytest.raises(GeminiError):
+        gemini.summarize_youtube(_URL)
+    assert len(transport.calls) == 1
 
 
 def test_blank_text_raises_instead_of_returning_a_blank_reply(monkeypatch):
