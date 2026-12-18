@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 
 import feedparser
 import requests
+import trafilatura
 
 from newsparser.collector.html_index import parse_index
 from newsparser.collector.scraper import fetch_body
@@ -102,7 +103,11 @@ def poll_source(source: Source) -> list[dict]:
         if source.paywall:
             body = summary
         else:
-            body = fetch_body(url) or summary
+            content = getattr(entry, "content", None)
+            body = (fetch_body(url)
+                    or (content and trafilatura.extract(content[0].value, include_comments=False,
+                                                        include_tables=False))
+                    or summary)
 
         insert_article(guid, source.name, title, url, published, body,
                        category=source.category)
