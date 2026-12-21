@@ -202,15 +202,15 @@ def test_answer_runs_on_the_chosen_model_and_effort(client):
     with _claude(fake) as claude:
         _ask(client, thread_id, "기본값")
         response = client.post(f"/threads/{thread_id}/messages", json={
-            "text": "고른 값", "model": "claude-sonnet-5-5", "effort": "low"})
+            "text": "고른 값", "model": "claude-sonnet-5-6", "effort": "low"})
         assert response.status_code == 200
 
     assert [(c.kwargs["model"], c.kwargs["effort"]) for c in claude.call_args_list] == [
-        ("claude-opus-5-5", "medium"), ("claude-sonnet-5-5", "low")]
+        ("claude-opus-5-6", "medium"), ("claude-sonnet-5-6", "low")]
 
 
 @pytest.mark.parametrize("choice", [
-    {"model": "claude-opus-4"}, {"model": ["claude-opus-5-5"]}, {"effort": "ultra"}])
+    {"model": "claude-opus-4"}, {"model": ["claude-opus-5-6"]}, {"effort": "ultra"}])
 def test_unknown_model_or_effort_is_400(client, choice):
     thread_id = client.post("/threads").json()["id"]
     response = client.post(f"/threads/{thread_id}/messages", json={"text": "hi", **choice})
@@ -222,7 +222,7 @@ def test_answer_options_list_the_choices_and_defaults(client):
     with patch.object(runner, "claude_version", return_value="2.1.337"):
         options = client.get("/answer-options").json()
     assert options["claude_code_version"] == "2.1.337"
-    assert options["models"][0] == {"id": "claude-opus-5-5", "label": "Opus 5.5"}
+    assert options["models"][0] == {"id": "claude-opus-5-6", "label": "Opus 5.6"}
     assert options["default_model"] in [m["id"] for m in options["models"]]
     assert options["efforts"] == ["low", "medium", "high", "xhigh", "max"]
     assert options["default_effort"] == "medium"
